@@ -140,6 +140,17 @@ export async function fetchWmsCapabilities(
   let response: Response;
   if (proxyAvailable) {
     response = await fetch(buildProxyUrl(capUrl));
+    // If Cloudflare edge is blocked or timed out by municipal firewall, try direct browser fetch
+    if (response.status === 502 || response.status === 504 || response.status === 524) {
+      try {
+        const direct = await fetch(capUrl);
+        if (direct.ok) {
+          response = direct;
+        }
+      } catch {
+        // Keep original proxy error response
+      }
+    }
   } else {
     try {
       response = await fetch(capUrl);
@@ -152,7 +163,7 @@ export async function fetchWmsCapabilities(
   if (!response.ok) {
     if (response.status === 524 || response.status === 504) {
       throw new Error(
-        `O servidor WMS do município demorou demasiado tempo a responder (estado ${response.status}). Tente novamente dentro de momentos ou verifique se o URL do geoportal está acessível.`,
+        `O servidor WMS do município não respondeu a tempo (estado ${response.status}). O servidor municipal pode estar temporariamente em baixo, a bloquear acessos externos ou com o URL alterado — confirme o URL atualizado no portal SNIG (snig.dgterritorio.gov.pt).`,
       );
     }
     throw new Error(

@@ -793,6 +793,17 @@ export default function App() {
                     placeholder="https://sig.municipio.pt/.../WMSServer"
                     className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 font-mono text-[11px] text-slate-100"
                   />
+                  <div className="flex items-center justify-between text-[11px]">
+                    <span className="text-slate-400">Não tem o URL WMS?</span>
+                    <a
+                      href={`https://snig.dgterritorio.gov.pt/rndg/srv/por/catalog.search#/search?any=${encodeURIComponent(`PDM ${selectedMuni.name}`)}`}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="text-emerald-400 hover:underline"
+                    >
+                      Procurar PDM {selectedMuni.name} no SNIG (DGT)
+                    </a>
+                  </div>
                   <button
                     onClick={() => handleInspectWms(customWmsUrl)}
                     disabled={wmsLoading || !customWmsUrl.trim()}
