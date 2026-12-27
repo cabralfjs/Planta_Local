@@ -97,7 +97,6 @@ async function handleWmsProxy(request: Request): Promise<Response> {
       headers.set(k, v);
     }
 
-    // Cache map tiles briefly at the edge to reduce load on municipal WMS servers
     if (upstream.ok && contentType && contentType.startsWith('image/')) {
       headers.set('Cache-Control', 'public, max-age=3600');
     } else {

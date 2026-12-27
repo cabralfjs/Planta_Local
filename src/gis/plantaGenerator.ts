@@ -324,10 +324,10 @@ export async function generatePlantaPdf(
   const margin = 10; // mm
   const footerHeight = 42; // mm for Carimbo Técnico + Legenda
 
-  const mapX = margin + 6; // extra 6mm on left for Y coordinate labels
-  const mapY = margin + 6; // extra 6mm on top for X coordinate labels
-  const mapW = paper.width - margin * 2 - 6;
-  const mapH = paper.height - margin * 2 - footerHeight - 8;
+  const mapX = margin + 8; // 8mm on left for vertical Y coordinate labels
+  const mapY = margin + 7; // 7mm on top for horizontal X coordinate labels
+  const mapW = paper.width - margin * 2 - 8;
+  const mapH = paper.height - margin * 2 - footerHeight - 9;
 
   const center3763: [number, number] = metrics
     ? metrics.centroid3763
@@ -405,11 +405,17 @@ export async function generatePlantaPdf(
       doc.setLineWidth(0.12);
       doc.line(mapX, py, mapX + mapW, py);
 
-      // Left tick labels
+      // Left tick labels (rotated 90° vertically so they fit cleanly inside the margin)
       doc.setDrawColor(15, 23, 42);
       doc.setLineWidth(0.3);
       doc.line(mapX - 1.5, py, mapX, py);
-      doc.text(`${Math.round(y)}`, mapX - 2.2, py + 0.8, { align: 'right' });
+      // Avoid drawing labels too close to the top/bottom corners of the map frame
+      if (py > mapY + 8 && py < mapY + mapH - 8) {
+        doc.text(`${Math.round(y)}`, mapX - 3.2, py, {
+          align: 'center',
+          angle: 90,
+        });
+      }
     }
   }
 

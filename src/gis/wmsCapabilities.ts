@@ -18,7 +18,6 @@ let proxyAvailableCache: boolean | null = null;
 
 /**
  * Checks once whether `/api/wms-proxy` (Cloudflare Worker / Vite dev) is available.
- * On static-only hosts like GitHub Pages, returns false so WMS falls back to direct HTTPS.
  */
 export async function isWmsProxyAvailable(): Promise<boolean> {
   if (proxyAvailableCache !== null) return proxyAvailableCache;
@@ -136,12 +135,19 @@ export async function fetchWmsCapabilities(
   baseUrl: string,
 ): Promise<WmsCapabilitiesResult> {
   const capUrl = buildCapabilitiesUrl(baseUrl);
-  const proxied = buildProxyUrl(capUrl);
+  const proxyAvailable = await isWmsProxyAvailable();
 
-  let response = await fetch(proxied);
-  // Fallback to direct fetch when hosted on static-only hosts (e.g. GitHub Pages)
-  if (response.status === 404) {
-    response = await fetch(capUrl);
+  let response: Response;
+  if (proxyAvailable) {
+    response = await fetch(buildProxyUrl(capUrl));
+  } else {
+    try {
+      response = await fetch(capUrl);
+    } catch {
+      throw new Error(
+        'O servidor SIG deste município bloqueia pedidos diretos do browser (CORS) ou utiliza HTTP simples.',
+      );
+    }
   }
   if (!response.ok) {
     throw new Error(
