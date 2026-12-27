@@ -4,8 +4,13 @@ import View from 'ol/View';
 import OlMap from 'ol/Map';
 import LayerGroup from 'ol/layer/Group';
 import TileLayer from 'ol/layer/Tile';
+import ImageLayer from 'ol/layer/Image';
 import VectorLayer from 'ol/layer/Vector';
 import VectorSource from 'ol/source/Vector';
+import TileWMS from 'ol/source/TileWMS';
+import ImageWMS from 'ol/source/ImageWMS';
+import OSM from 'ol/source/OSM';
+import XYZ from 'ol/source/XYZ';
 import type BaseLayer from 'ol/layer/Base';
 import Style from 'ol/style/Style';
 import Stroke from 'ol/style/Stroke';
@@ -13,6 +18,7 @@ import Fill from 'ol/style/Fill';
 import type Feature from 'ol/Feature';
 import type Geometry from 'ol/geom/Geometry';
 import { PORTUGAL_CRS, formatNumberPT, type ParcelMetrics } from './projections';
+import { buildProxyUrl, isWmsProxyAvailable } from './wmsCapabilities';
 
 export type PaperFormat = 'A4' | 'A3';
 export type PaperOrientation = 'landscape' | 'portrait';
@@ -92,38 +98,91 @@ function getScaleBarTotalMeters(scale: LegalScale): number {
  * Clones visible tile/image layers from the live map into an offscreen print map
  * so the live viewport isn't disrupted during export.
  */
-function cloneVisibleLayers(liveMap: OLMap, parcelFeatures: Feature<Geometry>[]): BaseLayer[] {
+async function cloneVisibleLayers(
+  liveMap: OLMap,
+  parcelFeatures: Feature<Geometry>[],
+): Promise<BaseLayer[]> {
   const cloned: BaseLayer[] = [];
+  const useProxy = await isWmsProxyAvailable();
 
-  liveMap.getLayers().forEach((layer) => {
+  const cloneLayer = (layer: BaseLayer) => {
     if (!layer.getVisible()) return;
-    if (layer instanceof VectorLayer) return; // We add a crisp dedicated parcel layer below
+    if (layer instanceof VectorLayer) return;
 
     if (layer instanceof TileLayer) {
       const source = layer.getSource();
-      if (source) {
-        cloned.push(
-          new TileLayer({
-            source,
-            opacity: layer.getOpacity(),
-            visible: true,
-          }),
-        );
-      }
-    } else if (layer instanceof LayerGroup) {
-      layer.getLayers().forEach((sub) => {
-        if (sub.getVisible() && sub instanceof TileLayer && sub.getSource()) {
+      if (!source) return;
+
+      if (source instanceof TileWMS) {
+        const urls = source.getUrls();
+        const wmsUrl = urls && urls.length > 0 ? urls[0] : undefined;
+        const params = source.getParams();
+        if (wmsUrl) {
           cloned.push(
-            new TileLayer({
-              source: sub.getSource()!,
-              opacity: sub.getOpacity(),
+            new ImageLayer({
+              source: new ImageWMS({
+                url: wmsUrl,
+                params: {
+                  LAYERS: params.LAYERS,
+                  VERSION: params.VERSION || '1.3.0',
+                  FORMAT: 'image/png',
+                  TRANSPARENT: true,
+                },
+                projection: source.getProjection() || PORTUGAL_CRS,
+                crossOrigin: 'anonymous',
+                imageLoadFunction: (image, src) => {
+                  const img = image.getImage() as HTMLImageElement;
+                  img.crossOrigin = 'anonymous';
+                  img.src = useProxy ? buildProxyUrl(src) : src;
+                },
+              }),
+              opacity: layer.getOpacity(),
               visible: true,
             }),
           );
         }
-      });
+        return;
+      }
+
+      if (source instanceof OSM) {
+        cloned.push(
+          new TileLayer({
+            source: new OSM({ crossOrigin: 'anonymous' }),
+            opacity: layer.getOpacity(),
+            visible: true,
+          }),
+        );
+        return;
+      }
+
+      if (source instanceof XYZ) {
+        const urls = source.getUrls();
+        cloned.push(
+          new TileLayer({
+            source: new XYZ({
+              url: urls && urls.length > 0 ? urls[0] : undefined,
+              crossOrigin: 'anonymous',
+            }),
+            opacity: layer.getOpacity(),
+            visible: true,
+          }),
+        );
+        return;
+      }
+
+      cloned.push(
+        new TileLayer({
+          source,
+          opacity: layer.getOpacity(),
+          visible: true,
+        }),
+      );
+    } else if (layer instanceof LayerGroup) {
+      layer.getLayers().forEach((sub) => cloneLayer(sub));
     }
-  });
+  };
+
+  liveMap.getLayers().forEach((layer) => cloneLayer(layer));
 
   // Add the official red parcel delimitation layer
   const vectorSource = new VectorSource({
@@ -174,9 +233,11 @@ async function renderMapAtExactScale(
   container.style.height = `${heightPx}px`;
   document.body.appendChild(container);
 
+  const layers = await cloneVisibleLayers(liveMap, parcelFeatures);
+
   const offscreenMap = new OlMap({
     target: container,
-    layers: cloneVisibleLayers(liveMap, parcelFeatures),
+    layers,
     controls: [],
     interactions: [],
     view: new View({

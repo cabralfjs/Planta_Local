@@ -20,7 +20,7 @@ import { fromLonLat } from 'ol/proj';
 import type Feature from 'ol/Feature';
 import type Geometry from 'ol/geom/Geometry';
 import { PORTUGAL_CRS, registerPortugueseProjections, toWGS84 } from '../gis/projections';
-import { buildProxyUrl } from '../gis/wmsCapabilities';
+import { buildProxyUrl, isWmsProxyAvailable } from '../gis/wmsCapabilities';
 import type { BaseMapId } from '../gis/pdmCatalog';
 
 registerPortugueseProjections();
@@ -46,6 +46,7 @@ interface MapWorkspaceProps {
   onParcelChange: (features: Feature<Geometry>[]) => void;
   onMapReady: (map: OLMap) => void;
   onCursorMove: (etrs89: [number, number], wgs84: [number, number]) => void;
+  onViewMoveEnd?: (centerWgs84: [number, number]) => void;
   onDrawModeChange: (mode: DrawMode) => void;
 }
 
@@ -57,6 +58,7 @@ export function MapWorkspace({
   onParcelChange,
   onMapReady,
   onCursorMove,
+  onViewMoveEnd,
   onDrawModeChange,
 }: MapWorkspaceProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -70,10 +72,15 @@ export function MapWorkspace({
     snap?: Snap;
   }>({});
   const suppressSyncRef = useRef(false);
+  const useProxyRef = useRef(true);
 
   // Initialize OpenLayers Map in EPSG:3763
   useEffect(() => {
     if (!containerRef.current || mapRef.current) return;
+
+    void isWmsProxyAvailable().then((avail) => {
+      useProxyRef.current = avail;
+    });
 
     const osmLayer = new TileLayer({
       source: new OSM({ crossOrigin: 'anonymous' }),
@@ -150,6 +157,13 @@ export function MapWorkspace({
       onCursorMove([x, y], wgs);
     });
 
+    map.on('moveend', () => {
+      const center = map.getView().getCenter();
+      if (center && onViewMoveEnd) {
+        onViewMoveEnd(toWGS84([center[0], center[1]], PORTUGAL_CRS));
+      }
+    });
+
     mapRef.current = map;
     onMapReady(map);
 
@@ -188,9 +202,6 @@ export function MapWorkspace({
     activeWmsLayers.forEach((cfg, idx) => {
       let existing = currentMap.get(cfg.uid);
       if (!existing) {
-        const proxiedBase = buildProxyUrl(cfg.wmsUrl);
-        // Custom tileLoadFunction so OpenLayers appends WMS query params to the target URL,
-        // then encodes the entire URL into `/api/wms-proxy?url=...`
         const source = new TileWMS({
           url: cfg.wmsUrl,
           params: {
@@ -205,11 +216,10 @@ export function MapWorkspace({
           tileLoadFunction: (tile, src) => {
             const img = (tile as unknown as { getImage: () => HTMLImageElement }).getImage();
             img.crossOrigin = 'anonymous';
-            img.src = buildProxyUrl(src);
+            img.src = useProxyRef.current ? buildProxyUrl(src) : src;
           },
         });
 
-        void proxiedBase;
         existing = new TileLayer({
           source,
           opacity: cfg.opacity,
@@ -259,11 +269,13 @@ export function MapWorkspace({
         geometryFunction: drawMode === 'box' ? createBox() : undefined,
       });
 
+      newDraw.on('drawstart', () => {
+        src.clear();
+      });
+
       newDraw.on('drawend', (evt) => {
         suppressSyncRef.current = true;
-        // Replace existing parcel or append? Replace for clean single-parcel workflow, or keep all:
-        const nextFeatures = [...src.getFeatures(), evt.feature];
-        onParcelChange(nextFeatures);
+        onParcelChange([evt.feature]);
         onDrawModeChange('none');
       });
 

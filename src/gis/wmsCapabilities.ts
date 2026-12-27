@@ -14,6 +14,24 @@ export interface WmsCapabilitiesResult {
   rawUrl: string;
 }
 
+let proxyAvailableCache: boolean | null = null;
+
+/**
+ * Checks once whether `/api/wms-proxy` (Cloudflare Worker / Vite dev) is available.
+ * On static-only hosts like GitHub Pages, returns false so WMS falls back to direct HTTPS.
+ */
+export async function isWmsProxyAvailable(): Promise<boolean> {
+  if (proxyAvailableCache !== null) return proxyAvailableCache;
+  try {
+    const res = await fetch('/api/health', { method: 'GET' });
+    const ct = res.headers.get('content-type') || '';
+    proxyAvailableCache = res.ok && ct.includes('application/json');
+  } catch {
+    proxyAvailableCache = false;
+  }
+  return proxyAvailableCache;
+}
+
 export function buildProxyUrl(targetUrl: string): string {
   return `/api/wms-proxy?url=${encodeURIComponent(targetUrl)}`;
 }

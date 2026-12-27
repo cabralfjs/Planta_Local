@@ -30,13 +30,15 @@ import {
 } from './components/MapWorkspace';
 import {
   PORTUGAL_CRS,
-  calculateParcelMetrics,
+  calculateMultiParcelMetrics,
   formatNumberPT,
 } from './gis/projections';
 import {
   MUNICIPALITIES,
   NATIONAL_DGT_SERVICES,
+  findNearestMunicipality,
   type BaseMapId,
+  type MunicipalityPreset,
   type PdmEndpointPreset,
 } from './gis/pdmCatalog';
 import {
@@ -83,8 +85,10 @@ export default function App() {
   // Municipality & PDM WMS state
   const [muniSearch, setMuniSearch] = useState('');
   const [selectedMuniId, setSelectedMuniId] = useState<string>('sintra');
+  const [detectedMuni, setDetectedMuni] = useState<MunicipalityPreset | null>(null);
+  const [autoFollowMuni, setAutoFollowMuni] = useState(true);
   const [customWmsUrl, setCustomWmsUrl] = useState<string>(
-    MUNICIPALITIES[0].endpoints[0].wmsUrl,
+    MUNICIPALITIES.find((m) => m.id === 'sintra')?.endpoints[0]?.wmsUrl ?? '',
   );
   const [wmsLoading, setWmsLoading] = useState(false);
   const [wmsError, setWmsError] = useState<string | null>(null);
@@ -116,10 +120,10 @@ export default function App() {
   const [pdfError, setPdfError] = useState<string | null>(null);
 
   const metrics = useMemo(() => {
-    if (parcelFeatures.length === 0) return null;
-    const geom = parcelFeatures[0].getGeometry();
-    if (!geom) return null;
-    return calculateParcelMetrics(geom, PORTUGAL_CRS);
+    const geoms = parcelFeatures
+      .map((f) => f.getGeometry())
+      .filter((g): g is Geometry => Boolean(g));
+    return calculateMultiParcelMetrics(geoms, PORTUGAL_CRS);
   }, [parcelFeatures]);
 
   const filteredMunicipalities = useMemo(() => {
@@ -135,6 +139,29 @@ export default function App() {
     () => MUNICIPALITIES.find((m) => m.id === selectedMuniId) || MUNICIPALITIES[0],
     [selectedMuniId],
   );
+
+  function applyMunicipality(m: MunicipalityPreset, shouldZoom = false) {
+    setSelectedMuniId(m.id);
+    setPlantaMeta((prev) => ({ ...prev, concelho: m.name }));
+    setCapabilities(null);
+    setWmsError(null);
+    if (m.endpoints.length > 0) {
+      setCustomWmsUrl(m.endpoints[0].wmsUrl);
+    } else {
+      setCustomWmsUrl('');
+    }
+    if (shouldZoom) {
+      zoomToMunicipality(m.center, m.name);
+    }
+  }
+
+  function handleViewMoveEnd(centerLonLat: [number, number]) {
+    const nearest = findNearestMunicipality(centerLonLat[0], centerLonLat[1]);
+    setDetectedMuni(nearest);
+    if (autoFollowMuni && nearest.id !== selectedMuniId) {
+      applyMunicipality(nearest, false);
+    }
+  }
 
   function zoomToFeatures(features: Feature<Geometry>[]) {
     const map = mapRef.current;
@@ -625,9 +652,37 @@ export default function App() {
             {activeTab === 'pdm' && (
               <>
                 <section className="space-y-2">
-                  <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
-                    Município (PDM)
-                  </h2>
+                  <div className="flex items-center justify-between">
+                    <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
+                      Município ({MUNICIPALITIES.length} concelhos)
+                    </h2>
+                    <label className="flex cursor-pointer items-center gap-1 text-[11px] text-emerald-400">
+                      <input
+                        type="checkbox"
+                        checked={autoFollowMuni}
+                        onChange={(e) => setAutoFollowMuni(e.target.checked)}
+                        className="accent-emerald-500"
+                      />
+                      Deteção automática
+                    </label>
+                  </div>
+
+                  {detectedMuni && (
+                    <div className="flex items-center justify-between rounded-lg border border-emerald-500/30 bg-emerald-950/30 px-2.5 py-1.5 text-[11px]">
+                      <span className="text-emerald-200">
+                        Zona visível: <strong>{detectedMuni.name}</strong> ({detectedMuni.district})
+                      </span>
+                      {detectedMuni.id !== selectedMuniId && (
+                        <button
+                          onClick={() => applyMunicipality(detectedMuni, false)}
+                          className="rounded bg-emerald-600 px-2 py-0.5 text-[10px] font-semibold text-white hover:bg-emerald-500"
+                        >
+                          Usar PDM
+                        </button>
+                      )}
+                    </div>
+                  )}
+
                   <div className="relative">
                     <Search className="absolute left-2.5 top-2 h-3.5 w-3.5 text-slate-400" />
                     <input
@@ -643,15 +698,12 @@ export default function App() {
                     <select
                       value={selectedMuniId}
                       onChange={(e) => {
+                        setAutoFollowMuni(false);
                         const m = MUNICIPALITIES.find(
                           (item) => item.id === e.target.value,
                         );
-                        setSelectedMuniId(e.target.value);
                         if (m) {
-                          zoomToMunicipality(m.center, m.name);
-                          if (m.endpoints.length > 0) {
-                            setCustomWmsUrl(m.endpoints[0].wmsUrl);
-                          }
+                          applyMunicipality(m, true);
                         }
                       }}
                       className="flex-1 rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-xs text-slate-100"
@@ -1132,6 +1184,7 @@ export default function App() {
               setCursorEtrs(etrs);
               setCursorWgs(wgs);
             }}
+            onViewMoveEnd={handleViewMoveEnd}
             onDrawModeChange={setDrawMode}
           />
 

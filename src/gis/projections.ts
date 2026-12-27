@@ -141,6 +141,56 @@ export function calculateParcelMetrics(
   };
 }
 
+/**
+ * Computes combined metrics across one or more geometries in EPSG:3763.
+ */
+export function calculateMultiParcelMetrics(
+  geometries: Geometry[],
+  mapProjection: string = PORTUGAL_CRS,
+): ParcelMetrics | null {
+  if (geometries.length === 0) return null;
+  if (geometries.length === 1) {
+    return calculateParcelMetrics(geometries[0], mapProjection);
+  }
+
+  let totalArea = 0;
+  let totalPerimeter = 0;
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  let firstVertices: [number, number][] = [];
+
+  for (let idx = 0; idx < geometries.length; idx++) {
+    const m = calculateParcelMetrics(geometries[idx], mapProjection);
+    totalArea += m.areaM2;
+    totalPerimeter += m.perimeterM;
+    if (idx === 0) firstVertices = m.vertices3763;
+
+    const cloned = geometries[idx].clone();
+    if (mapProjection !== 'EPSG:3763') {
+      cloned.transform(mapProjection, 'EPSG:3763');
+    }
+    const ext = cloned.getExtent();
+    if (ext[0] < minX) minX = ext[0];
+    if (ext[1] < minY) minY = ext[1];
+    if (ext[2] > maxX) maxX = ext[2];
+    if (ext[3] > maxY) maxY = ext[3];
+  }
+
+  const centroid3763: [number, number] = [(minX + maxX) / 2, (minY + maxY) / 2];
+  const centroid4326 = toWGS84(centroid3763, 'EPSG:3763');
+
+  return {
+    areaM2: totalArea,
+    areaHa: totalArea / 10000,
+    perimeterM: totalPerimeter,
+    centroid3763,
+    centroid4326,
+    vertices3763: firstVertices,
+  };
+}
+
 export function formatNumberPT(val: number, decimals = 2): string {
   return val.toLocaleString('pt-PT', {
     minimumFractionDigits: decimals,

@@ -1,9 +1,15 @@
+import { ALL_308_MUNICIPALITIES } from './portugalMunicipalities';
+
 export type BaseMapId = 'osm' | 'satellite' | 'topo';
 
 export interface PdmEndpointPreset {
   id: string;
   label: string;
-  category: 'Ordenamento' | 'Condicionantes' | 'Base Cartográfica' | 'Nacional (DGT/SNIT)';
+  category:
+    | 'Ordenamento'
+    | 'Condicionantes'
+    | 'Base Cartográfica'
+    | 'Nacional (DGT/SNIT)';
   wmsUrl: string;
   defaultLayers?: string;
   version?: '1.1.1' | '1.3.0';
@@ -43,17 +49,11 @@ export const NATIONAL_DGT_SERVICES: PdmEndpointPreset[] = [
   },
 ];
 
-/**
- * Directory of Portuguese Municipalities with pre-configured PDM WMS endpoints
- * and Geoportal references. Users can also connect to ANY of the 308 municipalities
- * by entering its WMS URL in the Universal PDM Connector.
- */
-export const MUNICIPALITIES: MunicipalityPreset[] = [
-  {
-    id: 'sintra',
-    name: 'Sintra',
-    district: 'Lisboa',
-    center: [-9.3817, 38.8029],
+const KNOWN_MUNICIPAL_SIG: Record<
+  string,
+  { geoportalUrl?: string; endpoints: PdmEndpointPreset[] }
+> = {
+  Sintra: {
     geoportalUrl: 'https://sig.cm-sintra.pt/',
     endpoints: [
       {
@@ -85,11 +85,7 @@ export const MUNICIPALITIES: MunicipalityPreset[] = [
       },
     ],
   },
-  {
-    id: 'lisboa',
-    name: 'Lisboa',
-    district: 'Lisboa',
-    center: [-9.1393, 38.7223],
+  Lisboa: {
     geoportalUrl: 'https://lisboagis-cml.lisboa.pt/',
     endpoints: [
       {
@@ -103,11 +99,7 @@ export const MUNICIPALITIES: MunicipalityPreset[] = [
       },
     ],
   },
-  {
-    id: 'porto',
-    name: 'Porto',
-    district: 'Porto',
-    center: [-8.6291, 41.1579],
+  Porto: {
     geoportalUrl: 'https://mipweb.cm-porto.pt/',
     endpoints: [
       {
@@ -121,11 +113,7 @@ export const MUNICIPALITIES: MunicipalityPreset[] = [
       },
     ],
   },
-  {
-    id: 'cascais',
-    name: 'Cascais',
-    district: 'Lisboa',
-    center: [-9.4215, 38.6979],
+  Cascais: {
     geoportalUrl: 'https://geocascais.cascais.pt/',
     endpoints: [
       {
@@ -139,11 +127,7 @@ export const MUNICIPALITIES: MunicipalityPreset[] = [
       },
     ],
   },
-  {
-    id: 'oeiras',
-    name: 'Oeiras',
-    district: 'Lisboa',
-    center: [-9.3106, 38.691],
+  Oeiras: {
     geoportalUrl: 'https://geoportal.cm-oeiras.pt/',
     endpoints: [
       {
@@ -157,11 +141,7 @@ export const MUNICIPALITIES: MunicipalityPreset[] = [
       },
     ],
   },
-  {
-    id: 'almada',
-    name: 'Almada',
-    district: 'Setúbal',
-    center: [-9.1569, 38.679],
+  Almada: {
     geoportalUrl: 'https://geoinformacao.cm-almada.pt/',
     endpoints: [
       {
@@ -175,108 +155,66 @@ export const MUNICIPALITIES: MunicipalityPreset[] = [
       },
     ],
   },
-  {
-    id: 'loures',
-    name: 'Loures',
-    district: 'Lisboa',
-    center: [-9.1667, 38.8309],
-    geoportalUrl: 'https://www.cm-loures.pt/',
-    endpoints: [],
+  Braga: { geoportalUrl: 'https://sigportal.cm-braga.pt/WebSIGBraga/', endpoints: [] },
+  Coimbra: { geoportalUrl: 'https://sig.cm-coimbra.pt/', endpoints: [] },
+  Matosinhos: { geoportalUrl: 'https://infosig.cm-matosinhos.pt/', endpoints: [] },
+  'Vila Nova de Gaia': { geoportalUrl: 'https://sig.cm-gaia.pt/', endpoints: [] },
+  Aveiro: { geoportalUrl: 'https://smiga.cm-aveiro.pt/', endpoints: [] },
+  Leiria: { geoportalUrl: 'https://sig.cm-leiria.pt/', endpoints: [] },
+  Loures: { geoportalUrl: 'https://www.cm-loures.pt/', endpoints: [] },
+  Faro: { geoportalUrl: 'https://www.cm-faro.pt/', endpoints: [] },
+  Setúbal: { geoportalUrl: 'https://www.mun-setubal.pt/', endpoints: [] },
+  Évora: { geoportalUrl: 'https://www.cm-evora.pt/', endpoints: [] },
+  Viseu: { geoportalUrl: 'https://www.cm-viseu.pt/', endpoints: [] },
+  Funchal: { geoportalUrl: 'https://www.funchal.pt/', endpoints: [] },
+  'Ponta Delgada': { geoportalUrl: 'https://www.cm-pontadelgada.pt/', endpoints: [] },
+};
+
+function toSlug(name: string): string {
+  return name
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/(^-|-$)/g, '');
+}
+
+/**
+ * Complete directory of all 308 Portuguese municipalities (Continente, Madeira e Açores),
+ * sorted alphabetically in Portuguese.
+ */
+export const MUNICIPALITIES: MunicipalityPreset[] = ALL_308_MUNICIPALITIES.map(
+  (m) => {
+    const known = KNOWN_MUNICIPAL_SIG[m.name];
+    return {
+      id: toSlug(m.name),
+      name: m.name,
+      district: m.district,
+      center: m.center,
+      geoportalUrl: known?.geoportalUrl,
+      endpoints: known?.endpoints ?? [],
+    };
   },
-  {
-    id: 'braga',
-    name: 'Braga',
-    district: 'Braga',
-    center: [-8.4265, 41.5454],
-    geoportalUrl: 'https://sigportal.cm-braga.pt/WebSIGBraga/',
-    endpoints: [],
-  },
-  {
-    id: 'coimbra',
-    name: 'Coimbra',
-    district: 'Coimbra',
-    center: [-8.4103, 40.2033],
-    geoportalUrl: 'https://sig.cm-coimbra.pt/',
-    endpoints: [],
-  },
-  {
-    id: 'matosinhos',
-    name: 'Matosinhos',
-    district: 'Porto',
-    center: [-8.689, 41.1821],
-    geoportalUrl: 'https://infosig.cm-matosinhos.pt/',
-    endpoints: [],
-  },
-  {
-    id: 'gaia',
-    name: 'Vila Nova de Gaia',
-    district: 'Porto',
-    center: [-8.6118, 41.1239],
-    geoportalUrl: 'https://sig.cm-gaia.pt/',
-    endpoints: [],
-  },
-  {
-    id: 'aveiro',
-    name: 'Aveiro',
-    district: 'Aveiro',
-    center: [-8.6538, 40.6405],
-    geoportalUrl: 'https://smiga.cm-aveiro.pt/',
-    endpoints: [],
-  },
-  {
-    id: 'setubal',
-    name: 'Setúbal',
-    district: 'Setúbal',
-    center: [-8.8882, 38.5244],
-    geoportalUrl: 'https://www.mun-setubal.pt/',
-    endpoints: [],
-  },
-  {
-    id: 'leiria',
-    name: 'Leiria',
-    district: 'Leiria',
-    center: [-8.8071, 39.7436],
-    geoportalUrl: 'https://sig.cm-leiria.pt/',
-    endpoints: [],
-  },
-  {
-    id: 'viseu',
-    name: 'Viseu',
-    district: 'Viseu',
-    center: [-7.9122, 40.6566],
-    geoportalUrl: 'https://www.cm-viseu.pt/',
-    endpoints: [],
-  },
-  {
-    id: 'evora',
-    name: 'Évora',
-    district: 'Évora',
-    center: [-7.9135, 38.5714],
-    geoportalUrl: 'https://www.cm-evora.pt/',
-    endpoints: [],
-  },
-  {
-    id: 'faro',
-    name: 'Faro',
-    district: 'Faro',
-    center: [-7.9304, 37.0194],
-    geoportalUrl: 'https://www.cm-faro.pt/',
-    endpoints: [],
-  },
-  {
-    id: 'funchal',
-    name: 'Funchal',
-    district: 'Madeira',
-    center: [-16.9241, 32.6669],
-    geoportalUrl: 'https://www.funchal.pt/',
-    endpoints: [],
-  },
-  {
-    id: 'ponta-delgada',
-    name: 'Ponta Delgada',
-    district: 'Açores',
-    center: [-25.6756, 37.7412],
-    geoportalUrl: 'https://www.cm-pontadelgada.pt/',
-    endpoints: [],
-  },
-];
+).sort((a, b) => a.name.localeCompare(b.name, 'pt-PT'));
+
+/**
+ * Finds the nearest Portuguese municipality to a given [longitude, latitude] in WGS84.
+ */
+export function findNearestMunicipality(
+  lon: number,
+  lat: number,
+): MunicipalityPreset {
+  let best = MUNICIPALITIES[0];
+  let bestDist = Infinity;
+
+  for (const m of MUNICIPALITIES) {
+    const dLon = (m.center[0] - lon) * Math.cos((lat * Math.PI) / 180);
+    const dLat = m.center[1] - lat;
+    const distSq = dLon * dLon + dLat * dLat;
+    if (distSq < bestDist) {
+      bestDist = distSq;
+      best = m;
+    }
+  }
+  return best;
+}
