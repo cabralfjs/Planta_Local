@@ -61,6 +61,7 @@ function localWmsProxyPlugin(): Plugin {
 }
 
 export default defineConfig({
+  base: './',
   plugins: [react(), tailwindcss(), localWmsProxyPlugin()],
   build: {
     outDir: 'dist',

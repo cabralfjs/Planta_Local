@@ -120,7 +120,11 @@ export async function fetchWmsCapabilities(
   const capUrl = buildCapabilitiesUrl(baseUrl);
   const proxied = buildProxyUrl(capUrl);
 
-  const response = await fetch(proxied);
+  let response = await fetch(proxied);
+  // Fallback to direct fetch when hosted on static-only hosts (e.g. GitHub Pages)
+  if (response.status === 404) {
+    response = await fetch(capUrl);
+  }
   if (!response.ok) {
     throw new Error(
       `Servidor WMS respondeu com estado ${response.status} (${response.statusText})`,
