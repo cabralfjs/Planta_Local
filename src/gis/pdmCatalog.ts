@@ -28,22 +28,47 @@ export interface MunicipalityPreset {
 
 /**
  * National DGT / SNIT services covering Portugal Continental.
- * Routed through `/api/wms-proxy` to resolve CORS and HTTP->HTTPS mixed content.
+ * Uses the modern HTTPS GeoServer endpoints on `*.dgterritorio.gov.pt`.
+ * Routed through `/api/wms-proxy` to resolve CORS and enable clean PDF/PNG export.
  */
 export const NATIONAL_DGT_SERVICES: PdmEndpointPreset[] = [
   {
-    id: 'dgt-srup',
-    label: 'DGT / SNIT — Servidões e Restrições de Utilidade Pública (SRUP)',
+    id: 'dgt-caop',
+    label: 'DGT — CAOP Continente (Limites Administrativos / Concelhos e Freguesias)',
     category: 'Nacional (DGT/SNIT)',
-    wmsUrl: 'http://servicos.dgterritorio.pt/SDISNITWMSSRUP/wmservice.aspx',
+    wmsUrl: 'https://geo2.dgterritorio.gov.pt/geoserver/caop_continente/wms',
     version: '1.3.0',
     preferredCrs: 'EPSG:3763',
   },
   {
-    id: 'dgt-equipamentos',
-    label: 'DGT / SNIT — Equipamentos e Infraestruturas (GEOEQUIPE)',
+    id: 'dgt-cos',
+    label: 'DGT — COS-S2 (Carta de Uso e Ocupação do Solo)',
     category: 'Nacional (DGT/SNIT)',
-    wmsUrl: 'http://servicos.dgterritorio.pt/SDISNITWMSGEOEQUIPE/wmservice.aspx',
+    wmsUrl: 'https://geo2.dgterritorio.gov.pt/geoserver/COS-S2/wms',
+    version: '1.3.0',
+    preferredCrs: 'EPSG:3763',
+  },
+  {
+    id: 'dgt-maf',
+    label: 'DGT — MAF (Carta Agrícola e Florestal)',
+    category: 'Nacional (DGT/SNIT)',
+    wmsUrl: 'https://geo2.dgterritorio.gov.pt/geoserver/maf/wms',
+    version: '1.3.0',
+    preferredCrs: 'EPSG:3763',
+  },
+  {
+    id: 'dgt-ortosat',
+    label: 'DGT — OrtoSat 2023 (Ortofotomapas Oficiais)',
+    category: 'Nacional (DGT/SNIT)',
+    wmsUrl: 'https://ortos.dgterritorio.gov.pt/wms/ortosat2023',
+    version: '1.3.0',
+    preferredCrs: 'EPSG:3763',
+  },
+  {
+    id: 'dgt-srup',
+    label: 'DGT / SNIT — SRUP (Servidões e Restrições de Utilidade Pública — legado HTTP)',
+    category: 'Nacional (DGT/SNIT)',
+    wmsUrl: 'http://servicos.dgterritorio.pt/SDISNITWMSSRUP/wmservice.aspx',
     version: '1.3.0',
     preferredCrs: 'EPSG:3763',
   },
