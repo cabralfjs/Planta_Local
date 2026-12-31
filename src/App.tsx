@@ -46,6 +46,10 @@ import {
   type WmsCapabilitiesResult,
 } from './gis/wmsCapabilities';
 import {
+  searchSnigPdmWms,
+  type SnigWmsEntry,
+} from './gis/snigSearch';
+import {
   exportFeaturesToGeoJson,
   exportFeaturesToKml,
   importParcelFile,
@@ -94,6 +98,19 @@ export default function App() {
   const [wmsError, setWmsError] = useState<string | null>(null);
   const [capabilities, setCapabilities] = useState<WmsCapabilitiesResult | null>(null);
   const [activeWmsLayers, setActiveWmsLayers] = useState<ActiveWmsLayer[]>([]);
+  const [snigResults, setSnigResults] = useState<SnigWmsEntry[]>([]);
+  const [snigLoading, setSnigLoading] = useState(false);
+  const [snigError, setSnigError] = useState<string | null>(null);
+  const [savedMuniEndpoints, setSavedMuniEndpoints] = useState<
+    Record<string, PdmEndpointPreset[]>
+  >(() => {
+    try {
+      const raw = localStorage.getItem('geoplanta_saved_wms_v1');
+      return raw ? (JSON.parse(raw) as Record<string, PdmEndpointPreset[]>) : {};
+    } catch {
+      return {};
+    }
+  });
 
   // Planta de Localização metadata
   const [plantaMeta, setPlantaMeta] = useState<PlantaMetadata>({
@@ -145,6 +162,8 @@ export default function App() {
     setPlantaMeta((prev) => ({ ...prev, concelho: m.name }));
     setCapabilities(null);
     setWmsError(null);
+    setSnigResults([]);
+    setSnigError(null);
     if (m.endpoints.length > 0) {
       setCustomWmsUrl(m.endpoints[0].wmsUrl);
     } else {
@@ -254,7 +273,69 @@ export default function App() {
     URL.revokeObjectURL(url);
   }
 
-  async function handleInspectWms(urlToInspect: string) {
+  function saveCustomEndpointForMuni(muniId: string, title: string, wmsUrl: string) {
+    setSavedMuniEndpoints((prev) => {
+      const existing = prev[muniId] || [];
+      if (existing.some((e) => e.wmsUrl === wmsUrl)) return prev;
+      const builtIn = MUNICIPALITIES.find((m) => m.id === muniId)?.endpoints || [];
+      if (builtIn.some((e) => e.wmsUrl === wmsUrl)) return prev;
+      const nextEntry: PdmEndpointPreset = {
+        id: `saved-${Date.now()}`,
+        label: title || `PDM Guardado`,
+        category: 'Ordenamento',
+        wmsUrl,
+        version: '1.3.0',
+        preferredCrs: 'EPSG:3763',
+      };
+      const updated = { ...prev, [muniId]: [nextEntry, ...existing] };
+      try {
+        localStorage.setItem('geoplanta_saved_wms_v1', JSON.stringify(updated));
+      } catch {
+        // ignore storage quota errors
+      }
+      return updated;
+    });
+  }
+
+  function removeSavedEndpoint(muniId: string, epId: string) {
+    setSavedMuniEndpoints((prev) => {
+      const updated = {
+        ...prev,
+        [muniId]: (prev[muniId] || []).filter((e) => e.id !== epId),
+      };
+      try {
+        localStorage.setItem('geoplanta_saved_wms_v1', JSON.stringify(updated));
+      } catch {
+        // ignore
+      }
+      return updated;
+    });
+  }
+
+  async function handleSearchSnig(muniName: string) {
+    setSnigLoading(true);
+    setSnigError(null);
+    setSnigResults([]);
+    try {
+      const list = await searchSnigPdmWms(muniName);
+      setSnigResults(list);
+      if (list.length === 0) {
+        setSnigError(
+          `Não foram encontrados links WMS diretos para "PDM ${muniName}" no catálogo SNIG.`,
+        );
+      }
+    } catch (err) {
+      setSnigError(
+        err instanceof Error
+          ? err.message
+          : 'Erro ao pesquisar no catálogo SNIG.',
+      );
+    } finally {
+      setSnigLoading(false);
+    }
+  }
+
+  async function handleInspectWms(urlToInspect: string, labelOverride?: string) {
     setWmsLoading(true);
     setWmsError(null);
     try {
@@ -262,6 +343,13 @@ export default function App() {
       setCapabilities(res);
       if (res.layers.length === 0) {
         setWmsError('O serviço WMS respondeu, mas não listou camadas públicas.');
+      } else {
+        // Auto-save working endpoint into the selected municipality's menu
+        saveCustomEndpointForMuni(
+          selectedMuniId,
+          labelOverride || res.serviceTitle || `PDM ${selectedMuni.name}`,
+          urlToInspect.trim(),
+        );
       }
     } catch (err) {
       setCapabilities(null);
@@ -277,7 +365,7 @@ export default function App() {
 
   function handleSelectPreset(preset: PdmEndpointPreset) {
     setCustomWmsUrl(preset.wmsUrl);
-    void handleInspectWms(preset.wmsUrl);
+    void handleInspectWms(preset.wmsUrl, preset.label);
   }
 
   function toggleWmsLayer(
@@ -725,9 +813,41 @@ export default function App() {
                     </button>
                   </div>
 
-                  {/* Municipal preset endpoints */}
-                  {selectedMuni.endpoints.length > 0 ? (
+                  {/* Built-in + Saved municipal endpoints */}
+                  {(selectedMuni.endpoints.length > 0 ||
+                    (savedMuniEndpoints[selectedMuni.id]?.length ?? 0) > 0) && (
                     <div className="space-y-1.5 pt-1">
+                      {(savedMuniEndpoints[selectedMuni.id] || []).map((ep) => (
+                        <div
+                          key={ep.id}
+                          className="flex items-center gap-1 rounded-lg bg-emerald-950/30 ring-1 ring-emerald-500/40"
+                        >
+                          <button
+                            onClick={() => handleSelectPreset(ep)}
+                            className="flex min-w-0 flex-1 items-center justify-between px-3 py-2 text-left text-xs transition hover:bg-emerald-900/30"
+                          >
+                            <div className="min-w-0">
+                              <div className="truncate font-medium text-emerald-100">
+                                {ep.label}
+                              </div>
+                              <div className="text-[10px] text-emerald-400">
+                                Guardado neste município
+                              </div>
+                            </div>
+                            <Plus className="ml-2 h-3.5 w-3.5 shrink-0 text-emerald-400" />
+                          </button>
+                          <button
+                            onClick={() =>
+                              removeSavedEndpoint(selectedMuni.id, ep.id)
+                            }
+                            title="Remover guardado"
+                            className="px-2 py-2 text-rose-400 hover:text-rose-300"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      ))}
+
                       {selectedMuni.endpoints.map((ep) => (
                         <button
                           key={ep.id}
@@ -744,21 +864,63 @@ export default function App() {
                         </button>
                       ))}
                     </div>
-                  ) : (
-                    <div className="rounded-lg border border-slate-800 bg-slate-950/60 p-2.5 text-[11px] text-slate-400">
-                      Cole abaixo o URL WMS do geoportal de{' '}
-                      <strong className="text-slate-200">{selectedMuni.name}</strong>{' '}
+                  )}
+
+                  {/* Automatic SNIG (DGT) PDM discovery button for ANY of the 308 municipalities */}
+                  <button
+                    onClick={() => void handleSearchSnig(selectedMuni.name)}
+                    disabled={snigLoading}
+                    className="flex w-full items-center justify-center gap-1.5 rounded-lg bg-slate-800 py-2 text-xs font-medium text-emerald-300 ring-1 ring-emerald-500/40 transition hover:bg-slate-700 disabled:opacity-50"
+                  >
+                    <Search className={`h-3.5 w-3.5 ${snigLoading ? 'animate-pulse' : ''}`} />
+                    {snigLoading
+                      ? `A procurar PDM de ${selectedMuni.name} no SNIG...`
+                      : `Descobrir PDM de ${selectedMuni.name} no SNIG`}
+                  </button>
+
+                  {snigError && (
+                    <div className="rounded-lg border border-amber-500/30 bg-amber-950/30 p-2 text-[11px] text-amber-200">
+                      {snigError}{' '}
                       {selectedMuni.geoportalUrl && (
                         <a
                           href={selectedMuni.geoportalUrl}
                           target="_blank"
                           rel="noreferrer"
-                          className="text-emerald-400 underline"
+                          className="underline"
                         >
-                          (abrir geoportal)
+                          Abrir geoportal municipal
                         </a>
-                      )}{' '}
-                      ou utilize os serviços nacionais DGT/SNIT abaixo.
+                      )}
+                    </div>
+                  )}
+
+                  {snigResults.length > 0 && (
+                    <div className="space-y-1.5 rounded-lg border border-emerald-500/30 bg-slate-950 p-2">
+                      <div className="text-[10px] font-semibold uppercase tracking-wide text-emerald-400">
+                        Serviços WMS encontrados no SNIG ({snigResults.length})
+                      </div>
+                      <div className="max-h-44 space-y-1 overflow-y-auto pr-1">
+                        {snigResults.map((item) => (
+                          <button
+                            key={item.id}
+                            onClick={() => {
+                              setCustomWmsUrl(item.wmsUrl);
+                              void handleInspectWms(item.wmsUrl, item.title);
+                            }}
+                            className="flex w-full items-center justify-between gap-2 rounded-md bg-slate-900 px-2.5 py-1.5 text-left text-[11px] ring-1 ring-slate-800 hover:bg-slate-800"
+                          >
+                            <div className="min-w-0 flex-1">
+                              <div className="truncate font-medium text-slate-100">
+                                {item.title}
+                              </div>
+                              <div className="truncate font-mono text-[10px] text-slate-500">
+                                {item.wmsUrl}
+                              </div>
+                            </div>
+                            <Plus className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
+                          </button>
+                        ))}
+                      </div>
                     </div>
                   )}
                 </section>

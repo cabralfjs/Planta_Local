@@ -64,14 +64,6 @@ export const NATIONAL_DGT_SERVICES: PdmEndpointPreset[] = [
     version: '1.3.0',
     preferredCrs: 'EPSG:3763',
   },
-  {
-    id: 'dgt-srup',
-    label: 'DGT / SNIT — SRUP (Servidões e Restrições de Utilidade Pública — legado HTTP)',
-    category: 'Nacional (DGT/SNIT)',
-    wmsUrl: 'http://servicos.dgterritorio.pt/SDISNITWMSSRUP/wmservice.aspx',
-    version: '1.3.0',
-    preferredCrs: 'EPSG:3763',
-  },
 ];
 
 const KNOWN_MUNICIPAL_SIG: Record<
