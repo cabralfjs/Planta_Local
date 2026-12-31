@@ -133,6 +133,7 @@ export default function App() {
     mostrarGrelha: true,
     umaPaginaPorCamada: true,
     incluirPaginaLegenda: true,
+    incluirOrtofotoSobPdm: false,
     camadasAtivasNomes: [],
   });
   const [generatingPdf, setGeneratingPdf] = useState(false);
@@ -1248,6 +1249,21 @@ export default function App() {
                     className="accent-emerald-500"
                   />
                   Incluir página final com as legendas oficiais do PDM
+                </label>
+
+                <label className="flex items-center gap-2 text-xs text-slate-300">
+                  <input
+                    type="checkbox"
+                    checked={plantaMeta.incluirOrtofotoSobPdm ?? false}
+                    onChange={(e) =>
+                      setPlantaMeta({
+                        ...plantaMeta,
+                        incluirOrtofotoSobPdm: e.target.checked,
+                      })
+                    }
+                    className="accent-emerald-500"
+                  />
+                  Incluir ortofoto/mapa base por baixo das plantas de PDM
                 </label>
 
                 <div className="space-y-2 border-t border-slate-800 pt-3">

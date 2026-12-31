@@ -45,6 +45,7 @@ export interface PlantaMetadata {
   mostrarGrelha: boolean;
   umaPaginaPorCamada?: boolean;
   incluirPaginaLegenda?: boolean;
+  incluirOrtofotoSobPdm?: boolean;
   camadasAtivasNomes: string[];
   activeLayers?: ActiveWmsLayer[];
 }
@@ -123,11 +124,25 @@ function resolvePageTitleForLayer(layer: ActiveWmsLayer, fallbackTitle: string):
 function buildLegendCandidateUrls(layer: ActiveWmsLayer): string[] {
   const urls: string[] = [];
 
+  // Candidate 1: GeoServer WMS 1.3.0 with forced labels & anti-aliasing
+  try {
+    const u0 = new URL(layer.wmsUrl);
+    u0.searchParams.set('SERVICE', 'WMS');
+    u0.searchParams.set('VERSION', '1.3.0');
+    u0.searchParams.set('REQUEST', 'GetLegendGraphic');
+    u0.searchParams.set('FORMAT', 'image/png');
+    u0.searchParams.set('LAYER', layer.layerName);
+    u0.searchParams.set('LEGEND_OPTIONS', 'forceLabels:on;fontAntiAliasing:true;fontSize:12');
+    urls.push(u0.toString());
+  } catch {
+    // ignore
+  }
+
   if (layer.legendUrl) {
     urls.push(layer.legendUrl);
   }
 
-  // Candidate 1: WMS 1.3.0 standard (ArcGIS / GeoServer)
+  // Candidate 2: WMS 1.3.0 standard (ArcGIS / GeoServer)
   try {
     const u1 = new URL(layer.wmsUrl);
     u1.searchParams.set('SERVICE', 'WMS');
@@ -139,19 +154,6 @@ function buildLegendCandidateUrls(layer: ActiveWmsLayer): string[] {
     urls.push(u1.toString());
   } catch {
     // ignore invalid URL
-  }
-
-  // Candidate 2: WMS 1.3.0 without SLD_VERSION
-  try {
-    const u2 = new URL(layer.wmsUrl);
-    u2.searchParams.set('SERVICE', 'WMS');
-    u2.searchParams.set('VERSION', '1.3.0');
-    u2.searchParams.set('REQUEST', 'GetLegendGraphic');
-    u2.searchParams.set('FORMAT', 'image/png');
-    u2.searchParams.set('LAYER', layer.layerName);
-    urls.push(u2.toString());
-  } catch {
-    // ignore
   }
 
   // Candidate 3: WMS 1.1.1 fallback
@@ -302,13 +304,24 @@ async function resolveLayerLegend(
   image?: LoadedImage | null;
   arcGisItems?: ArcGisLegendItem[] | null;
 }> {
+  // For ArcGIS Server WMS, REST legend?f=json is much more reliable than GetLegendGraphic
+  // (which often returns only a tiny unlabelled icon or blank image).
+  if (/\/MapServer\/WMSServer/i.test(layer.wmsUrl)) {
+    const arcGisItems = await fetchArcGisRestLegend(layer, useProxy);
+    if (arcGisItems && arcGisItems.length > 0) {
+      return { arcGisItems };
+    }
+  }
+
   const candidates = buildLegendCandidateUrls(layer);
   for (const url of candidates) {
     const img = await fetchImageUrl(url, useProxy);
-    if (img) return { image: img };
+    if (img && (img.width >= 24 || img.height >= 24)) {
+      return { image: img };
+    }
   }
 
-  // Try ArcGIS REST legend fallback
+  // Fallback ArcGIS REST check for non-standard ArcGIS paths
   const arcGisItems = await fetchArcGisRestLegend(layer, useProxy);
   if (arcGisItems && arcGisItems.length > 0) {
     return { arcGisItems };
@@ -328,9 +341,11 @@ async function cloneLayersForPage(
   parcelFeatures: Feature<Geometry>[],
   mode: 'base-only' | 'single' | 'all',
   onlyLayer?: ActiveWmsLayer,
+  includeBaseUnderPdm = false,
 ): Promise<BaseLayer[]> {
   const cloned: BaseLayer[] = [];
   const useProxy = await isWmsProxyAvailable();
+  const shouldIncludeBase = mode === 'base-only' || includeBaseUnderPdm;
 
   const addBaseLayer = (layer: BaseLayer) => {
     if (!layer.getVisible()) return;
@@ -364,13 +379,15 @@ async function cloneLayersForPage(
                   img.src = useProxy ? buildProxyUrl(src) : src;
                 },
               }),
-              opacity: layer.getOpacity(),
+              opacity: shouldIncludeBase ? layer.getOpacity() : 1,
               visible: true,
             }),
           );
         }
         return;
       }
+
+      if (!shouldIncludeBase) return;
 
       if (source instanceof OSM) {
         cloned.push(
@@ -431,7 +448,7 @@ async function cloneLayersForPage(
             img.src = useProxy ? buildProxyUrl(src) : src;
           },
         }),
-        opacity: onlyLayer.opacity,
+        opacity: shouldIncludeBase ? onlyLayer.opacity : 1,
         visible: true,
       }),
     );
@@ -464,6 +481,7 @@ async function renderMapAtExactScale(
   scale: LegalScale,
   mode: 'base-only' | 'single' | 'all',
   onlyLayer?: ActiveWmsLayer,
+  includeBaseUnderPdm = false,
   dpi = 180,
 ): Promise<{ canvas: HTMLCanvasElement; extent: [number, number, number, number] }> {
   const pxPerMm = dpi / 25.4;
@@ -481,7 +499,13 @@ async function renderMapAtExactScale(
   container.style.height = `${heightPx}px`;
   document.body.appendChild(container);
 
-  const layers = await cloneLayersForPage(liveMap, parcelFeatures, mode, onlyLayer);
+  const layers = await cloneLayersForPage(
+    liveMap,
+    parcelFeatures,
+    mode,
+    onlyLayer,
+    includeBaseUnderPdm,
+  );
 
   const offscreenMap = new OlMap({
     target: container,
@@ -876,6 +900,8 @@ export async function generatePlantaPdf(
       mapH,
       meta.escala,
       'all',
+      undefined,
+      Boolean(meta.incluirOrtofotoSobPdm),
     );
     const filenameBase = `planta-localizacao-${(meta.concelho || 'portugal').toLowerCase().replace(/\s+/g, '-')}-1-${meta.escala}`;
     const link = document.createElement('a');
@@ -944,6 +970,7 @@ export async function generatePlantaPdf(
       meta.escala,
       page.mode,
       page.onlyLayer,
+      Boolean(meta.incluirOrtofotoSobPdm),
     );
 
     let mapDataUrl = '';
@@ -1024,9 +1051,9 @@ export async function generatePlantaPdf(
       const cx = frameX + pad + col * (colW + colGap);
       const cy = contentTop + row * (cardMaxH + colGap);
 
-      // Card border
-      doc.setFillColor(248, 250, 252);
-      doc.setDrawColor(203, 213, 225);
+      // Card border (pure white background so transparent legends look crisp)
+      doc.setFillColor(255, 255, 255);
+      doc.setDrawColor(148, 163, 184);
       doc.setLineWidth(0.25);
       doc.rect(cx, cy, colW, cardMaxH, 'FD');
 
