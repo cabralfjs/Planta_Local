@@ -95,15 +95,79 @@ function getScaleBarTotalMeters(scale: LegalScale): number {
   }
 }
 
-function buildLegendGraphicUrl(layer: ActiveWmsLayer): string {
-  if (layer.legendUrl) return layer.legendUrl;
-  const u = new URL(layer.wmsUrl);
-  u.searchParams.set('SERVICE', 'WMS');
-  u.searchParams.set('VERSION', layer.version || '1.3.0');
-  u.searchParams.set('REQUEST', 'GetLegendGraphic');
-  u.searchParams.set('FORMAT', 'image/png');
-  u.searchParams.set('LAYER', layer.layerName);
-  return u.toString();
+/**
+ * Automatically derives the Portuguese official drawing title from a PDM layer's name/title.
+ */
+function resolvePageTitleForLayer(layer: ActiveWmsLayer, fallbackTitle: string): string {
+  const txt = `${layer.title} ${layer.layerName} ${layer.wmsUrl}`.toLowerCase();
+
+  if (
+    /condicion|servid|restri[cç]|srup|\bran\b|\bren\b|ecolog|agr[ií]c|florest|risco|patrim|dom[ií]nio/.test(
+      txt,
+    )
+  ) {
+    return 'EXTRATO DA PLANTA DE CONDICIONANTES - PDM';
+  }
+
+  if (
+    /ordenam|qualifica|uso.?do.?solo|classif|zonam|urban|r[uú]stic|\bcrus\b|\bcos\b/.test(
+      txt,
+    )
+  ) {
+    return 'EXTRATO DA PLANTA DE ORDENAMENTO - PDM';
+  }
+
+  return fallbackTitle || 'EXTRATO DO PDM';
+}
+
+function buildLegendCandidateUrls(layer: ActiveWmsLayer): string[] {
+  const urls: string[] = [];
+
+  if (layer.legendUrl) {
+    urls.push(layer.legendUrl);
+  }
+
+  // Candidate 1: WMS 1.3.0 standard (ArcGIS / GeoServer)
+  try {
+    const u1 = new URL(layer.wmsUrl);
+    u1.searchParams.set('SERVICE', 'WMS');
+    u1.searchParams.set('VERSION', '1.3.0');
+    u1.searchParams.set('REQUEST', 'GetLegendGraphic');
+    u1.searchParams.set('FORMAT', 'image/png');
+    u1.searchParams.set('LAYER', layer.layerName);
+    u1.searchParams.set('SLD_VERSION', '1.1.0');
+    urls.push(u1.toString());
+  } catch {
+    // ignore invalid URL
+  }
+
+  // Candidate 2: WMS 1.3.0 without SLD_VERSION
+  try {
+    const u2 = new URL(layer.wmsUrl);
+    u2.searchParams.set('SERVICE', 'WMS');
+    u2.searchParams.set('VERSION', '1.3.0');
+    u2.searchParams.set('REQUEST', 'GetLegendGraphic');
+    u2.searchParams.set('FORMAT', 'image/png');
+    u2.searchParams.set('LAYER', layer.layerName);
+    urls.push(u2.toString());
+  } catch {
+    // ignore
+  }
+
+  // Candidate 3: WMS 1.1.1 fallback
+  try {
+    const u3 = new URL(layer.wmsUrl);
+    u3.searchParams.set('SERVICE', 'WMS');
+    u3.searchParams.set('VERSION', '1.1.1');
+    u3.searchParams.set('REQUEST', 'GetLegendGraphic');
+    u3.searchParams.set('FORMAT', 'image/png');
+    u3.searchParams.set('LAYER', layer.layerName);
+    urls.push(u3.toString());
+  } catch {
+    // ignore
+  }
+
+  return Array.from(new Set(urls));
 }
 
 interface LoadedImage {
@@ -112,17 +176,18 @@ interface LoadedImage {
   height: number;
 }
 
-async function fetchLegendImage(
-  url: string,
-  useProxy: boolean,
-): Promise<LoadedImage | null> {
-  const tryLoad = (src: string) =>
-    new Promise<LoadedImage | null>((resolve) => {
+interface ArcGisLegendItem {
+  label: string;
+  imageData?: string; // base64 PNG without prefix
+  contentType?: string;
+}
+
+async function blobToLoadedImage(blob: Blob): Promise<LoadedImage | null> {
+  const objectUrl = URL.createObjectURL(blob);
+  try {
+    return await new Promise<LoadedImage | null>((resolve) => {
       const img = new Image();
-      img.crossOrigin = 'anonymous';
-      const timer = setTimeout(() => resolve(null), 10000);
       img.onload = () => {
-        clearTimeout(timer);
         if (img.naturalWidth === 0 || img.naturalHeight === 0) {
           resolve(null);
           return;
@@ -148,27 +213,120 @@ async function fetchLegendImage(
           resolve(null);
         }
       };
-      img.onerror = () => {
-        clearTimeout(timer);
-        resolve(null);
-      };
-      img.src = src;
+      img.onerror = () => resolve(null);
+      img.src = objectUrl;
     });
-
-  if (useProxy) {
-    const proxied = await tryLoad(buildProxyUrl(url));
-    if (proxied) return proxied;
+  } finally {
+    URL.revokeObjectURL(objectUrl);
   }
-  return tryLoad(url);
+}
+
+async function fetchImageUrl(url: string, useProxy: boolean): Promise<LoadedImage | null> {
+  const targets = useProxy ? [buildProxyUrl(url), url] : [url];
+
+  for (const target of targets) {
+    try {
+      const res = await fetch(target, {
+        headers: { Accept: 'image/png,image/jpeg,image/*,*/*' },
+        signal: AbortSignal.timeout(10000),
+      });
+      if (!res.ok) continue;
+      const ct = (res.headers.get('content-type') || '').toLowerCase();
+      if (!ct.startsWith('image/')) continue;
+      const blob = await res.blob();
+      if (blob.size === 0) continue;
+      const loaded = await blobToLoadedImage(blob);
+      if (loaded) return loaded;
+    } catch {
+      // try next candidate
+    }
+  }
+  return null;
 }
 
 /**
- * Clones visible base map layers + either ALL active WMS layers or ONLY the specified single WMS layer,
- * plus the red parcel delimitation layer.
+ * Fallback for ArcGIS Server `.../MapServer/WMSServer`:
+ * fetches `.../MapServer/legend?f=json` to render official legend symbols and labels.
+ */
+async function fetchArcGisRestLegend(
+  layer: ActiveWmsLayer,
+  useProxy: boolean,
+): Promise<ArcGisLegendItem[] | null> {
+  const match = /^(.*\/MapServer)\/WMSServer/i.exec(layer.wmsUrl);
+  if (!match) return null;
+
+  const restLegendUrl = `${match[1]}/legend?f=json`;
+  const target = useProxy ? buildProxyUrl(restLegendUrl) : restLegendUrl;
+
+  try {
+    const res = await fetch(target, { signal: AbortSignal.timeout(10000) });
+    if (!res.ok) return null;
+    const json = (await res.json()) as {
+      layers?: Array<{
+        layerId: number;
+        layerName: string;
+        legend?: Array<{
+          label?: string;
+          imageData?: string;
+          contentType?: string;
+        }>;
+      }>;
+    };
+    if (!Array.isArray(json.layers) || json.layers.length === 0) return null;
+
+    const lname = layer.layerName.toLowerCase();
+    const ltitle = layer.title.toLowerCase();
+    const matchedLayer =
+      json.layers.find(
+        (l) =>
+          String(l.layerId) === lname ||
+          l.layerName.toLowerCase() === lname ||
+          l.layerName.toLowerCase() === ltitle,
+      ) || json.layers[0];
+
+    if (!matchedLayer?.legend || matchedLayer.legend.length === 0) return null;
+    return matchedLayer.legend.map((item) => ({
+      label: item.label || matchedLayer.layerName,
+      imageData: item.imageData,
+      contentType: item.contentType || 'image/png',
+    }));
+  } catch {
+    return null;
+  }
+}
+
+async function resolveLayerLegend(
+  layer: ActiveWmsLayer,
+  useProxy: boolean,
+): Promise<{
+  image?: LoadedImage | null;
+  arcGisItems?: ArcGisLegendItem[] | null;
+}> {
+  const candidates = buildLegendCandidateUrls(layer);
+  for (const url of candidates) {
+    const img = await fetchImageUrl(url, useProxy);
+    if (img) return { image: img };
+  }
+
+  // Try ArcGIS REST legend fallback
+  const arcGisItems = await fetchArcGisRestLegend(layer, useProxy);
+  if (arcGisItems && arcGisItems.length > 0) {
+    return { arcGisItems };
+  }
+
+  return {};
+}
+
+/**
+ * Clones base map layers + optional WMS layer(s) + red parcel delimitation layer.
+ * - `mode: 'base-only'` -> emits pure **Planta de Localização** (no PDM overlay)
+ * - `mode: 'single'` -> emits only `onlyLayer`
+ * - `mode: 'all'` -> emits all visible WMS layers stacked
  */
 async function cloneLayersForPage(
   liveMap: OLMap,
   parcelFeatures: Feature<Geometry>[],
+  mode: 'base-only' | 'single' | 'all',
   onlyLayer?: ActiveWmsLayer,
 ): Promise<BaseLayer[]> {
   const cloned: BaseLayer[] = [];
@@ -182,9 +340,8 @@ async function cloneLayersForPage(
       const source = layer.getSource();
       if (!source) return;
 
-      // Skip WMS layers if we are building a dedicated single-layer page
       if (source instanceof TileWMS) {
-        if (onlyLayer) return;
+        if (mode !== 'all') return;
         const urls = source.getUrls();
         const wmsUrl = urls && urls.length > 0 ? urls[0] : undefined;
         const params = source.getParams();
@@ -255,8 +412,7 @@ async function cloneLayersForPage(
 
   liveMap.getLayers().forEach((layer) => addBaseLayer(layer));
 
-  // Add dedicated single WMS layer when emitting 1 page per layer
-  if (onlyLayer) {
+  if (mode === 'single' && onlyLayer) {
     cloned.push(
       new ImageLayer({
         source: new ImageWMS({
@@ -306,6 +462,7 @@ async function renderMapAtExactScale(
   mapWidthMm: number,
   mapHeightMm: number,
   scale: LegalScale,
+  mode: 'base-only' | 'single' | 'all',
   onlyLayer?: ActiveWmsLayer,
   dpi = 180,
 ): Promise<{ canvas: HTMLCanvasElement; extent: [number, number, number, number] }> {
@@ -324,7 +481,7 @@ async function renderMapAtExactScale(
   container.style.height = `${heightPx}px`;
   document.body.appendChild(container);
 
-  const layers = await cloneLayersForPage(liveMap, parcelFeatures, onlyLayer);
+  const layers = await cloneLayersForPage(liveMap, parcelFeatures, mode, onlyLayer);
 
   const offscreenMap = new OlMap({
     target: container,
@@ -399,10 +556,6 @@ async function renderMapAtExactScale(
   }
 }
 
-/**
- * Draws the shared outer border, Legend box, and Carimbo Técnico so every map page
- * and the dedicated PDM Legend page share the EXACT same Portuguese technical layout.
- */
 function drawSheetFrameAndCarimbo(
   doc: jsPDF,
   paper: PaperDimensionsMm,
@@ -416,7 +569,7 @@ function drawSheetFrameAndCarimbo(
   pageNumber: number,
   totalPages: number,
   isLegendPage = false,
-): { footY: number } {
+): void {
   const mapY = margin + 7;
   const mapH = paper.height - margin * 2 - footerHeight - 9;
   const footY = mapY + mapH + 3;
@@ -492,9 +645,9 @@ function drawSheetFrameAndCarimbo(
   doc.setFillColor(15, 23, 42);
   doc.rect(carimboX, footY, carimboW, 8.5, 'FD');
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(9);
+  doc.setFontSize(8.5);
   doc.setTextColor(255, 255, 255);
-  const bannerTitle = doc.splitTextToSize(pageTitle, carimboW - 45)[0] || pageTitle;
+  const bannerTitle = doc.splitTextToSize(pageTitle, carimboW - 48)[0] || pageTitle;
   doc.text(bannerTitle, carimboX + 3, footY + 5.6);
 
   doc.setFontSize(7.2);
@@ -572,8 +725,6 @@ function drawSheetFrameAndCarimbo(
   doc.text('Data:', colMid, row5Y);
   doc.setFont('helvetica', 'normal');
   doc.text(meta.dataEmissao, colMid + 15, row5Y);
-
-  return { footY };
 }
 
 function drawMapDecorations(
@@ -684,8 +835,9 @@ function drawMapDecorations(
 
 /**
  * Generates a Portuguese Planta de Localização PDF (or PNG):
- * - Emits 1 page per active visible PDM/Condicionantes layer when `umaPaginaPorCamada` is true
- * - Adds a dedicated Legend page with the exact same frame & Carimbo Técnico layout when `incluirPaginaLegenda` is true
+ * - ALWAYS emits Page 1 as `PLANTA DE LOCALIZAÇÃO` (base map + red parcel delimitation)
+ * - Then emits 1 dedicated page per active PDM layer (with automatic title: Ordenamento / Condicionantes)
+ * - Adds a final dedicated Legend page with official WMS GetLegendGraphic + ArcGIS REST legend fallback
  */
 export async function generatePlantaPdf(
   liveMap: OLMap,
@@ -723,6 +875,7 @@ export async function generatePlantaPdf(
       mapW,
       mapH,
       meta.escala,
+      'all',
     );
     const filenameBase = `planta-localizacao-${(meta.concelho || 'portugal').toLowerCase().replace(/\s+/g, '-')}-1-${meta.escala}`;
     const link = document.createElement('a');
@@ -732,24 +885,41 @@ export async function generatePlantaPdf(
     return;
   }
 
-  const mapPages: Array<{ title: string; subtitle: string; onlyLayer?: ActiveWmsLayer; layerNames: string[] }> =
-    splitByLayer
-      ? visibleLayers.map((layer) => ({
-          title: meta.titulo || 'PLANTA DE LOCALIZAÇÃO',
-          subtitle: `Camada: ${layer.title}`,
-          onlyLayer: layer,
-          layerNames: [layer.title],
-        }))
-      : [
-          {
-            title: meta.titulo || 'PLANTA DE LOCALIZAÇÃO',
-            subtitle: meta.observacoes || meta.subtitulo,
-            layerNames:
-              visibleLayers.length > 0
-                ? visibleLayers.map((l) => l.title)
-                : meta.camadasAtivasNomes,
-          },
-        ];
+  // ALWAYS include Page 1: PLANTA DE LOCALIZAÇÃO (base map + red parcel, no PDM overlay)
+  const mapPages: Array<{
+    title: string;
+    subtitle: string;
+    mode: 'base-only' | 'single' | 'all';
+    onlyLayer?: ActiveWmsLayer;
+    layerNames: string[];
+  }> = [
+    {
+      title: 'PLANTA DE LOCALIZAÇÃO',
+      subtitle: meta.observacoes || meta.subtitulo,
+      mode: visibleLayers.length === 0 ? 'base-only' : 'base-only',
+      layerNames: [],
+    },
+  ];
+
+  // Then add PDM layer page(s) with automatic titles
+  if (splitByLayer) {
+    for (const layer of visibleLayers) {
+      mapPages.push({
+        title: resolvePageTitleForLayer(layer, meta.titulo),
+        subtitle: `Camada: ${layer.title}`,
+        mode: 'single',
+        onlyLayer: layer,
+        layerNames: [layer.title],
+      });
+    }
+  } else if (visibleLayers.length > 0) {
+    mapPages.push({
+      title: resolvePageTitleForLayer(visibleLayers[0], meta.titulo),
+      subtitle: visibleLayers.map((l) => l.title).join(', '),
+      mode: 'all',
+      layerNames: visibleLayers.map((l) => l.title),
+    });
+  }
 
   const totalPages = mapPages.length + (includeLegendPage ? 1 : 0);
 
@@ -772,6 +942,7 @@ export async function generatePlantaPdf(
       mapW,
       mapH,
       meta.escala,
+      page.mode,
       page.onlyLayer,
     );
 
@@ -811,13 +982,11 @@ export async function generatePlantaPdf(
     const frameW = paper.width - margin * 2;
     const frameH = paper.height - margin * 2 - footerHeight - 2;
 
-    // White main frame background + border
     doc.setFillColor(255, 255, 255);
     doc.setDrawColor(15, 23, 42);
     doc.setLineWidth(0.4);
     doc.rect(frameX, frameY, frameW, frameH, 'FD');
 
-    // Top section header bar inside frame
     doc.setFillColor(15, 23, 42);
     doc.rect(frameX, frameY, frameW, 9, 'FD');
     doc.setFont('helvetica', 'bold');
@@ -830,25 +999,26 @@ export async function generatePlantaPdf(
     );
 
     const useProxy = await isWmsProxyAvailable();
-    const loadedLegends = await Promise.all(
-      visibleLayers.map(async (layer) => {
-        const legendUrl = buildLegendGraphicUrl(layer);
-        const img = await fetchLegendImage(legendUrl, useProxy);
-        return { layer, img };
-      }),
+    const resolvedLegends = await Promise.all(
+      visibleLayers.map(async (layer) => ({
+        layer,
+        legend: await resolveLayerLegend(layer, useProxy),
+      })),
     );
 
-    // Layout legend cards in balanced columns inside the frame
     const pad = 5;
     const contentTop = frameY + 13;
     const contentH = frameH - 17;
-    const colCount = Math.min(Math.max(loadedLegends.length, 1), meta.orientacao === 'landscape' ? 3 : 2);
+    const colCount = Math.min(
+      Math.max(resolvedLegends.length, 1),
+      meta.orientacao === 'landscape' ? 3 : 2,
+    );
     const colGap = 5;
     const colW = (frameW - pad * 2 - colGap * (colCount - 1)) / colCount;
-    const rowCount = Math.ceil(loadedLegends.length / colCount);
+    const rowCount = Math.ceil(resolvedLegends.length / colCount);
     const cardMaxH = (contentH - colGap * (rowCount - 1)) / Math.max(rowCount, 1);
 
-    loadedLegends.forEach(({ layer, img }, idx) => {
+    resolvedLegends.forEach(({ layer, legend }, idx) => {
       const col = idx % colCount;
       const row = Math.floor(idx / colCount);
       const cx = frameX + pad + col * (colW + colGap);
@@ -874,15 +1044,45 @@ export async function generatePlantaPdf(
       const imgAreaW = colW - 5;
       const imgAreaH = cardMaxH - 11.5;
 
-      if (img) {
-        // Fit image proportionally inside card area (mm)
+      if (legend.image) {
         const pxToMm = 25.4 / 96;
-        let drawW = img.width * pxToMm;
-        let drawH = img.height * pxToMm;
+        let drawW = legend.image.width * pxToMm;
+        let drawH = legend.image.height * pxToMm;
         const scaleFactor = Math.min(imgAreaW / drawW, imgAreaH / drawH, 1.4);
         drawW *= scaleFactor;
         drawH *= scaleFactor;
-        doc.addImage(img.dataUrl, 'PNG', imgAreaX, imgAreaY, drawW, drawH);
+        doc.addImage(legend.image.dataUrl, 'PNG', imgAreaX, imgAreaY, drawW, drawH);
+      } else if (legend.arcGisItems && legend.arcGisItems.length > 0) {
+        // Render ArcGIS REST legend swatches + labels neatly
+        const lineH = 5.2;
+        const maxRows = Math.max(1, Math.floor(imgAreaH / lineH));
+        const itemsToShow = legend.arcGisItems.slice(0, maxRows);
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(6.5);
+        doc.setTextColor(30, 41, 59);
+
+        itemsToShow.forEach((item, rIdx) => {
+          const ry = imgAreaY + rIdx * lineH;
+          if (item.imageData) {
+            try {
+              const mime = item.contentType || 'image/png';
+              const fmt = mime.includes('jpeg') ? 'JPEG' : 'PNG';
+              doc.addImage(
+                `data:${mime};base64,${item.imageData}`,
+                fmt,
+                imgAreaX,
+                ry,
+                5,
+                3.6,
+              );
+            } catch {
+              doc.setFillColor(203, 213, 225);
+              doc.rect(imgAreaX, ry, 5, 3.6, 'F');
+            }
+          }
+          const lbl = doc.splitTextToSize(item.label, imgAreaW - 7)[0] || item.label;
+          doc.text(lbl, imgAreaX + 7, ry + 2.8);
+        });
       } else {
         doc.setFont('helvetica', 'italic');
         doc.setFontSize(6.8);
@@ -902,8 +1102,8 @@ export async function generatePlantaPdf(
       footerHeight,
       meta,
       metrics,
-      `LEGENDA — ${meta.titulo || 'PLANTA DE LOCALIZAÇÃO'}`,
-      'Legenda oficial obtida via WMS GetLegendGraphic',
+      'LEGENDA — EXTRATOS DO PDM',
+      'Legenda oficial obtida via WMS GetLegendGraphic / ArcGIS REST',
       visibleLayers.map((l) => l.title),
       totalPages,
       totalPages,
