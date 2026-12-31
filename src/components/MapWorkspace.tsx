@@ -36,6 +36,7 @@ export interface ActiveWmsLayer {
   opacity: number;
   visible: boolean;
   crs?: string;
+  legendUrl?: string;
 }
 
 interface MapWorkspaceProps {

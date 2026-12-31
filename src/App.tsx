@@ -131,6 +131,8 @@ export default function App() {
     formato: 'A4',
     orientacao: 'landscape',
     mostrarGrelha: true,
+    umaPaginaPorCamada: true,
+    incluirPaginaLegenda: true,
     camadasAtivasNomes: [],
   });
   const [generatingPdf, setGeneratingPdf] = useState(false);
@@ -374,6 +376,7 @@ export default function App() {
     title: string,
     version: string,
     crsList: string[],
+    legendUrl?: string,
   ) {
     const uid = `${wmsUrl}::${layerName}`;
     const exists = activeWmsLayers.some((l) => l.uid === uid);
@@ -396,6 +399,7 @@ export default function App() {
           opacity: 0.78,
           visible: true,
           crs: preferredCrs,
+          legendUrl,
         },
       ]);
     }
@@ -406,9 +410,8 @@ export default function App() {
     setPdfError(null);
     setGeneratingPdf(true);
     try {
-      const activeNames = activeWmsLayers
-        .filter((l) => l.visible)
-        .map((l) => l.title);
+      const visibleWms = activeWmsLayers.filter((l) => l.visible);
+      const activeNames = visibleWms.map((l) => l.title);
 
       await generatePlantaPdf(
         mapRef.current,
@@ -417,6 +420,7 @@ export default function App() {
         {
           ...plantaMeta,
           camadasAtivasNomes: activeNames,
+          activeLayers: visibleWms,
         },
         mode,
       );
@@ -1009,6 +1013,7 @@ export default function App() {
                                     layer.title,
                                     capabilities.version,
                                     layer.crsList,
+                                    layer.legendUrl,
                                   )
                                 }
                                 className="mt-0.5 accent-emerald-500"
@@ -1213,6 +1218,36 @@ export default function App() {
                     className="accent-emerald-500"
                   />
                   Incluir grelha métrica PT-TM06 / ETRS89 (EPSG:3763)
+                </label>
+
+                <label className="flex items-center gap-2 text-xs text-slate-300">
+                  <input
+                    type="checkbox"
+                    checked={plantaMeta.umaPaginaPorCamada ?? true}
+                    onChange={(e) =>
+                      setPlantaMeta({
+                        ...plantaMeta,
+                        umaPaginaPorCamada: e.target.checked,
+                      })
+                    }
+                    className="accent-emerald-500"
+                  />
+                  Emitir uma página por cada camada PDM/Condicionantes ativa
+                </label>
+
+                <label className="flex items-center gap-2 text-xs text-slate-300">
+                  <input
+                    type="checkbox"
+                    checked={plantaMeta.incluirPaginaLegenda ?? true}
+                    onChange={(e) =>
+                      setPlantaMeta({
+                        ...plantaMeta,
+                        incluirPaginaLegenda: e.target.checked,
+                      })
+                    }
+                    className="accent-emerald-500"
+                  />
+                  Incluir página final com as legendas oficiais do PDM
                 </label>
 
                 <div className="space-y-2 border-t border-slate-800 pt-3">
