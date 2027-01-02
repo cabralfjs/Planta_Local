@@ -328,55 +328,76 @@ async function fetchLegendLinkFromFeatureInfo(
   center3763: [number, number],
   useProxy: boolean,
 ): Promise<string | null> {
-  const halfSize = 50; // 100m x 100m window centered on parcel
-  const bbox = `${center3763[0] - halfSize},${center3763[1] - halfSize},${center3763[0] + halfSize},${center3763[1] + halfSize}`;
+  // Query a wider area (2km x 2km) with both WMS 1.3.0 (CRS/I/J) and 1.1.1 (SRS/X/Y)
+  const halfSize = 1000;
+  const minX = center3763[0] - halfSize;
+  const minY = center3763[1] - halfSize;
+  const maxX = center3763[0] + halfSize;
+  const maxY = center3763[1] + halfSize;
+
+  const versions: Array<{ version: '1.3.0' | '1.1.1'; bbox: string }> = [
+    { version: '1.3.0', bbox: `${minX},${minY},${maxX},${maxY}` },
+    { version: '1.1.1', bbox: `${minX},${minY},${maxX},${maxY}` },
+  ];
 
   const infoFormats = [
     'application/json',
     'application/geojson',
     'text/xml',
-    'text/plain',
     'text/html',
+    'text/plain',
   ];
 
-  for (const infoFormat of infoFormats) {
-    try {
-      const u = new URL(layer.wmsUrl);
-      u.searchParams.set('SERVICE', 'WMS');
-      u.searchParams.set('VERSION', '1.1.1');
-      u.searchParams.set('REQUEST', 'GetFeatureInfo');
-      u.searchParams.set('LAYERS', layer.layerName);
-      u.searchParams.set('QUERY_LAYERS', layer.layerName);
-      u.searchParams.set('SRS', 'EPSG:3763');
-      u.searchParams.set('BBOX', bbox);
-      u.searchParams.set('WIDTH', '101');
-      u.searchParams.set('HEIGHT', '101');
-      u.searchParams.set('X', '50');
-      u.searchParams.set('Y', '50');
-      u.searchParams.set('INFO_FORMAT', infoFormat);
-      u.searchParams.set('FEATURE_COUNT', '5');
+  for (const v of versions) {
+    for (const infoFormat of infoFormats) {
+      try {
+        const u = new URL(layer.wmsUrl);
+        u.searchParams.set('SERVICE', 'WMS');
+        u.searchParams.set('VERSION', v.version);
+        u.searchParams.set('REQUEST', 'GetFeatureInfo');
+        u.searchParams.set('LAYERS', layer.layerName);
+        u.searchParams.set('QUERY_LAYERS', layer.layerName);
+        if (v.version === '1.3.0') {
+          u.searchParams.set('CRS', 'EPSG:3763');
+          u.searchParams.set('I', '50');
+          u.searchParams.set('J', '50');
+        } else {
+          u.searchParams.set('SRS', 'EPSG:3763');
+          u.searchParams.set('X', '50');
+          u.searchParams.set('Y', '50');
+        }
+        u.searchParams.set('BBOX', v.bbox);
+        u.searchParams.set('WIDTH', '101');
+        u.searchParams.set('HEIGHT', '101');
+        u.searchParams.set('INFO_FORMAT', infoFormat);
+        u.searchParams.set('FEATURE_COUNT', '20');
 
-      const rawUrl = u.toString();
-      const target = useProxy ? buildProxyUrl(rawUrl) : rawUrl;
-      const res = await fetch(target, { signal: AbortSignal.timeout(8000) });
-      if (!res.ok) continue;
+        const rawUrl = u.toString();
+        const target = useProxy ? buildProxyUrl(rawUrl) : rawUrl;
+        const res = await fetch(target, { signal: AbortSignal.timeout(7000) });
+        if (!res.ok) continue;
 
-      const text = await res.text();
-      if (!/legend\s*_?link|legendurl/i.test(text)) continue;
+        const text = await res.text();
+        if (!/legend\s*_?link|legendurl/i.test(text)) continue;
 
-      // Match JSON key `"LEGENDLINK": "https://..."`
-      const jsonMatch = /"(?:legend\s*_?link|legendurl)"\s*:\s*"(https?:\/\/[^"]+)"/i.exec(text);
-      if (jsonMatch?.[1]) return jsonMatch[1].replace(/\\\//g, '/');
+        const jsonMatch =
+          /"(?:legend\s*_?link|legendurl)"\s*:\s*"(https?:\/\/[^"]+)"/i.exec(text);
+        if (jsonMatch?.[1]) return jsonMatch[1].replace(/\\\//g, '/');
 
-      // Match XML/HTML tag `<LEGENDLINK>https://...</LEGENDLINK>` or attribute/href
-      const tagMatch = /<(?:[\w-]+:)?(?:legend\s*_?link|legendurl)[^>]*>\s*(https?:\/\/[^<\s]+)\s*</i.exec(text);
-      if (tagMatch?.[1]) return tagMatch[1].trim();
+        const tagMatch =
+          /<(?:[\w-]+:)?(?:legend\s*_?link|legendurl)[^>]*>\s*(https?:\/\/[^<\s]+)\s*</i.exec(
+            text,
+          );
+        if (tagMatch?.[1]) return tagMatch[1].trim();
 
-      // Match plain text `LEGENDLINK = https://...` or `LEGENDLINK: https://...`
-      const plainMatch = /(?:legend\s*_?link|legendurl)\s*[:=]\s*(https?:\/\/[^\s"'<>]+)/i.exec(text);
-      if (plainMatch?.[1]) return plainMatch[1].trim();
-    } catch {
-      // try next INFO_FORMAT
+        const plainMatch =
+          /(?:legend\s*_?link|legendurl)\s*[:=]\s*(https?:\/\/[^\s"'<>]+)/i.exec(
+            text,
+          );
+        if (plainMatch?.[1]) return plainMatch[1].trim();
+      } catch {
+        // try next INFO_FORMAT / version
+      }
     }
   }
 
@@ -1018,19 +1039,77 @@ function renderSingleLayerLegendPage(
   const areaH = frameH - 18;
 
   if (legend.image) {
-    const pxToMm = 25.4 / 96;
-    let drawW = legend.image.width * pxToMm;
-    let drawH = legend.image.height * pxToMm;
-    const scaleFactor = Math.min(areaW / drawW, areaH / drawH, 2.0);
-    drawW *= scaleFactor;
-    drawH *= scaleFactor;
-    doc.addImage(legend.image.dataUrl, 'PNG', areaX, areaY, drawW, drawH);
+    const isSmallSwatch = legend.image.width < 48 && legend.image.height < 48;
+    if (isSmallSwatch) {
+      // Render a crisp, structured technical legend table so a single-symbol WMS swatch looks clean
+      doc.setFillColor(241, 245, 249);
+      doc.setDrawColor(148, 163, 184);
+      doc.setLineWidth(0.25);
+      doc.rect(areaX, areaY, areaW, 8, 'FD');
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(8);
+      doc.setTextColor(15, 23, 42);
+      doc.text('SÍMBOLO', areaX + 3, areaY + 5.2);
+      doc.text('DESIGNAÇÃO DA CLASSE / CAMADA', areaX + 26, areaY + 5.2);
 
-    if (legend.image.width < 32 && legend.image.height < 32) {
+      // Row 1: WMS layer symbol
+      const r1Y = areaY + 8;
+      doc.setFillColor(255, 255, 255);
+      doc.rect(areaX, r1Y, areaW, 16, 'FD');
+      const swW = Math.min(14, Math.max(8, legend.image.width * 0.45));
+      const swH = (legend.image.height / legend.image.width) * swW;
+      doc.addImage(
+        legend.image.dataUrl,
+        'PNG',
+        areaX + 4,
+        r1Y + (16 - swH) / 2,
+        swW,
+        swH,
+      );
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(8.5);
+      doc.setTextColor(15, 23, 42);
+      doc.text(layer.title, areaX + 26, r1Y + 7);
       doc.setFont('helvetica', 'normal');
-      doc.setFontSize(9);
-      doc.setTextColor(30, 41, 59);
-      doc.text(layer.title, areaX + drawW + 4, areaY + drawH / 2 + 1.5);
+      doc.setFontSize(7.2);
+      doc.setTextColor(100, 116, 139);
+      doc.text(`Camada WMS: ${layer.layerName}`, areaX + 26, r1Y + 12);
+
+      // Row 2: Red parcel symbol
+      const r2Y = r1Y + 16;
+      doc.setFillColor(255, 255, 255);
+      doc.rect(areaX, r2Y, areaW, 12, 'FD');
+      doc.setDrawColor(220, 38, 38);
+      doc.setFillColor(254, 202, 202);
+      doc.setLineWidth(0.6);
+      doc.rect(areaX + 4, r2Y + 3.5, 12, 5, 'FD');
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(8.2);
+      doc.setTextColor(15, 23, 42);
+      doc.text('Delimitação da Parcela / Prédio', areaX + 26, r2Y + 7.2);
+
+      // Technical footnote with legend URL / source
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(6.8);
+      doc.setTextColor(71, 85, 105);
+      doc.text(
+        `Nota: O servidor WMS forneceu um símbolo único (${legend.image.width}×${legend.image.height} px) para esta camada.`,
+        areaX,
+        r2Y + 20,
+      );
+      if (legend.fallbackUrl) {
+        doc.setTextColor(37, 99, 235);
+        const uLines = doc.splitTextToSize(`Fonte da legenda: ${legend.fallbackUrl}`, areaW);
+        doc.text(uLines.slice(0, 2), areaX, r2Y + 25);
+      }
+    } else {
+      const pxToMm = 25.4 / 96;
+      let drawW = legend.image.width * pxToMm;
+      let drawH = legend.image.height * pxToMm;
+      const scaleFactor = Math.min(areaW / drawW, areaH / drawH, 2.0);
+      drawW *= scaleFactor;
+      drawH *= scaleFactor;
+      doc.addImage(legend.image.dataUrl, 'PNG', areaX, areaY, drawW, drawH);
     }
   } else if (legend.arcGisItems && legend.arcGisItems.length > 0) {
     // Flow ArcGIS REST legend items into 2 or 3 crisp columns across the full page
