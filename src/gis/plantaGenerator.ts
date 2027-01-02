@@ -328,75 +328,70 @@ async function fetchLegendLinkFromFeatureInfo(
   center3763: [number, number],
   useProxy: boolean,
 ): Promise<string | null> {
-  // Query a wider area (2km x 2km) with both WMS 1.3.0 (CRS/I/J) and 1.1.1 (SRS/X/Y)
-  const halfSize = 1000;
-  const minX = center3763[0] - halfSize;
-  const minY = center3763[1] - halfSize;
-  const maxX = center3763[0] + halfSize;
-  const maxY = center3763[1] + halfSize;
-
-  const versions: Array<{ version: '1.3.0' | '1.1.1'; bbox: string }> = [
-    { version: '1.3.0', bbox: `${minX},${minY},${maxX},${maxY}` },
-    { version: '1.1.1', bbox: `${minX},${minY},${maxX},${maxY}` },
-  ];
-
+  // Query a 1km x 1km window centered on the parcel (and fallback to 4km x 4km)
+  // Prefer text/html and text/xml first because DGT GeoMedia WebMap (service.svc/get) supports them natively.
+  const sizes = [500, 2000];
   const infoFormats = [
-    'application/json',
-    'application/geojson',
-    'text/xml',
     'text/html',
+    'application/vnd.ogc.gml',
+    'text/xml',
+    'application/json',
     'text/plain',
   ];
 
-  for (const v of versions) {
-    for (const infoFormat of infoFormats) {
-      try {
-        const u = new URL(layer.wmsUrl);
-        u.searchParams.set('SERVICE', 'WMS');
-        u.searchParams.set('VERSION', v.version);
-        u.searchParams.set('REQUEST', 'GetFeatureInfo');
-        u.searchParams.set('LAYERS', layer.layerName);
-        u.searchParams.set('QUERY_LAYERS', layer.layerName);
-        if (v.version === '1.3.0') {
-          u.searchParams.set('CRS', 'EPSG:3763');
-          u.searchParams.set('I', '50');
-          u.searchParams.set('J', '50');
-        } else {
-          u.searchParams.set('SRS', 'EPSG:3763');
-          u.searchParams.set('X', '50');
-          u.searchParams.set('Y', '50');
+  for (const halfSize of sizes) {
+    const minX = center3763[0] - halfSize;
+    const minY = center3763[1] - halfSize;
+    const maxX = center3763[0] + halfSize;
+    const maxY = center3763[1] + halfSize;
+    const bbox = `${minX},${minY},${maxX},${maxY}`;
+
+    for (const version of ['1.3.0', '1.1.1'] as const) {
+      for (const infoFormat of infoFormats) {
+        try {
+          const u = new URL(layer.wmsUrl);
+          u.searchParams.set('SERVICE', 'WMS');
+          u.searchParams.set('VERSION', version);
+          u.searchParams.set('REQUEST', 'GetFeatureInfo');
+          u.searchParams.set('LAYERS', layer.layerName);
+          u.searchParams.set('QUERY_LAYERS', layer.layerName);
+          if (version === '1.3.0') {
+            u.searchParams.set('CRS', 'EPSG:3763');
+            u.searchParams.set('I', '50');
+            u.searchParams.set('J', '50');
+          } else {
+            u.searchParams.set('SRS', 'EPSG:3763');
+            u.searchParams.set('X', '50');
+            u.searchParams.set('Y', '50');
+          }
+          u.searchParams.set('BBOX', bbox);
+          u.searchParams.set('WIDTH', '101');
+          u.searchParams.set('HEIGHT', '101');
+          u.searchParams.set('INFO_FORMAT', infoFormat);
+          u.searchParams.set('FEATURE_COUNT', '10');
+
+          const rawUrl = u.toString();
+          const target = useProxy ? buildProxyUrl(rawUrl) : rawUrl;
+          const res = await fetch(target, { signal: AbortSignal.timeout(7000) });
+          if (!res.ok) continue;
+
+          const text = await res.text();
+          if (!/legend\s*_?link|legendurl/i.test(text)) continue;
+
+          // Universal matcher: works for HTML tables (`<td>LEGENDLINK</td><td><a href="https://...">`),
+          // JSON (`"LEGENDLINK": "https://..."`), XML/GML (`<LEGENDLINK>http://...</LEGENDLINK>`),
+          // and plain text (`LEGENDLINK = http://...`).
+          const cleaned = text.replace(/\\\//g, '/').replace(/&amp;/g, '&');
+          const universalMatch =
+            /(?:legend\s*_?link|legendurl)[\s\S]{0,250}?(https?:\/\/[^\s"'<>\\]+)/i.exec(
+              cleaned,
+            );
+          if (universalMatch?.[1]) {
+            return universalMatch[1].trim();
+          }
+        } catch {
+          // try next format/version
         }
-        u.searchParams.set('BBOX', v.bbox);
-        u.searchParams.set('WIDTH', '101');
-        u.searchParams.set('HEIGHT', '101');
-        u.searchParams.set('INFO_FORMAT', infoFormat);
-        u.searchParams.set('FEATURE_COUNT', '20');
-
-        const rawUrl = u.toString();
-        const target = useProxy ? buildProxyUrl(rawUrl) : rawUrl;
-        const res = await fetch(target, { signal: AbortSignal.timeout(7000) });
-        if (!res.ok) continue;
-
-        const text = await res.text();
-        if (!/legend\s*_?link|legendurl/i.test(text)) continue;
-
-        const jsonMatch =
-          /"(?:legend\s*_?link|legendurl)"\s*:\s*"(https?:\/\/[^"]+)"/i.exec(text);
-        if (jsonMatch?.[1]) return jsonMatch[1].replace(/\\\//g, '/');
-
-        const tagMatch =
-          /<(?:[\w-]+:)?(?:legend\s*_?link|legendurl)[^>]*>\s*(https?:\/\/[^<\s]+)\s*</i.exec(
-            text,
-          );
-        if (tagMatch?.[1]) return tagMatch[1].trim();
-
-        const plainMatch =
-          /(?:legend\s*_?link|legendurl)\s*[:=]\s*(https?:\/\/[^\s"'<>]+)/i.exec(
-            text,
-          );
-        if (plainMatch?.[1]) return plainMatch[1].trim();
-      } catch {
-        // try next INFO_FORMAT / version
       }
     }
   }
