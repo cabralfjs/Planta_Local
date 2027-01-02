@@ -43,6 +43,7 @@ interface MapWorkspaceProps {
   baseMap: BaseMapId;
   activeWmsLayers: ActiveWmsLayer[];
   drawMode: DrawMode;
+  multiPolygonMode: boolean;
   parcelFeatures: Feature<Geometry>[];
   onParcelChange: (features: Feature<Geometry>[]) => void;
   onMapReady: (map: OLMap) => void;
@@ -55,6 +56,7 @@ export function MapWorkspace({
   baseMap,
   activeWmsLayers,
   drawMode,
+  multiPolygonMode,
   parcelFeatures,
   onParcelChange,
   onMapReady,
@@ -271,12 +273,17 @@ export function MapWorkspace({
       });
 
       newDraw.on('drawstart', () => {
-        src.clear();
+        if (!multiPolygonMode) {
+          src.clear();
+        }
       });
 
       newDraw.on('drawend', (evt) => {
         suppressSyncRef.current = true;
-        onParcelChange([evt.feature]);
+        const nextFeatures = multiPolygonMode
+          ? [...src.getFeatures(), evt.feature]
+          : [evt.feature];
+        onParcelChange(nextFeatures);
         onDrawModeChange('none');
       });
 
@@ -295,7 +302,7 @@ export function MapWorkspace({
       map.addInteraction(newSnap);
       interactionRef.current = { modify: newModify, snap: newSnap };
     }
-  }, [drawMode]);
+  }, [drawMode, multiPolygonMode]);
 
   return (
     <div

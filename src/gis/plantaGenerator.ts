@@ -48,6 +48,8 @@ export interface PlantaMetadata {
   incluirOrtofotoSobPdm?: boolean;
   camadasAtivasNomes: string[];
   activeLayers?: ActiveWmsLayer[];
+  logoDataUrl?: string;
+  extraAttributes?: { key: string; value: string }[];
 }
 
 interface PaperDimensionsMm {
@@ -317,14 +319,91 @@ async function fetchArcGisRestLegend(
   }
 }
 
+/**
+ * Queries WMS GetFeatureInfo around the parcel centroid to extract the `LEGENDLINK`
+ * attribute (used by many Portuguese municipal PDM and SNIT/DGT services).
+ */
+async function fetchLegendLinkFromFeatureInfo(
+  layer: ActiveWmsLayer,
+  center3763: [number, number],
+  useProxy: boolean,
+): Promise<string | null> {
+  const halfSize = 50; // 100m x 100m window centered on parcel
+  const bbox = `${center3763[0] - halfSize},${center3763[1] - halfSize},${center3763[0] + halfSize},${center3763[1] + halfSize}`;
+
+  const infoFormats = [
+    'application/json',
+    'application/geojson',
+    'text/xml',
+    'text/plain',
+    'text/html',
+  ];
+
+  for (const infoFormat of infoFormats) {
+    try {
+      const u = new URL(layer.wmsUrl);
+      u.searchParams.set('SERVICE', 'WMS');
+      u.searchParams.set('VERSION', '1.1.1');
+      u.searchParams.set('REQUEST', 'GetFeatureInfo');
+      u.searchParams.set('LAYERS', layer.layerName);
+      u.searchParams.set('QUERY_LAYERS', layer.layerName);
+      u.searchParams.set('SRS', 'EPSG:3763');
+      u.searchParams.set('BBOX', bbox);
+      u.searchParams.set('WIDTH', '101');
+      u.searchParams.set('HEIGHT', '101');
+      u.searchParams.set('X', '50');
+      u.searchParams.set('Y', '50');
+      u.searchParams.set('INFO_FORMAT', infoFormat);
+      u.searchParams.set('FEATURE_COUNT', '5');
+
+      const rawUrl = u.toString();
+      const target = useProxy ? buildProxyUrl(rawUrl) : rawUrl;
+      const res = await fetch(target, { signal: AbortSignal.timeout(8000) });
+      if (!res.ok) continue;
+
+      const text = await res.text();
+      if (!/legend\s*_?link|legendurl/i.test(text)) continue;
+
+      // Match JSON key `"LEGENDLINK": "https://..."`
+      const jsonMatch = /"(?:legend\s*_?link|legendurl)"\s*:\s*"(https?:\/\/[^"]+)"/i.exec(text);
+      if (jsonMatch?.[1]) return jsonMatch[1].replace(/\\\//g, '/');
+
+      // Match XML/HTML tag `<LEGENDLINK>https://...</LEGENDLINK>` or attribute/href
+      const tagMatch = /<(?:[\w-]+:)?(?:legend\s*_?link|legendurl)[^>]*>\s*(https?:\/\/[^<\s]+)\s*</i.exec(text);
+      if (tagMatch?.[1]) return tagMatch[1].trim();
+
+      // Match plain text `LEGENDLINK = https://...` or `LEGENDLINK: https://...`
+      const plainMatch = /(?:legend\s*_?link|legendurl)\s*[:=]\s*(https?:\/\/[^\s"'<>]+)/i.exec(text);
+      if (plainMatch?.[1]) return plainMatch[1].trim();
+    } catch {
+      // try next INFO_FORMAT
+    }
+  }
+
+  return null;
+}
+
 async function resolveLayerLegend(
   layer: ActiveWmsLayer,
   useProxy: boolean,
+  center3763?: [number, number],
 ): Promise<ResolvedLegend> {
   const candidates = buildLegendCandidateUrls(layer);
-  const fallbackUrl = layer.legendUrl || candidates[0];
+  let fallbackUrl = layer.legendUrl || candidates[0];
 
-  // For ArcGIS Server WMS, REST legend?f=json is much more reliable than GetLegendGraphic
+  // 1) Try extracting official LEGENDLINK directly from WMS GetFeatureInfo attributes
+  if (center3763) {
+    const legendLink = await fetchLegendLinkFromFeatureInfo(layer, center3763, useProxy);
+    if (legendLink) {
+      fallbackUrl = legendLink;
+      const linkImg = await fetchImageUrl(legendLink, useProxy);
+      if (linkImg) {
+        return { image: linkImg, fallbackUrl: legendLink };
+      }
+    }
+  }
+
+  // 2) For ArcGIS Server WMS, REST legend?f=json is much more reliable than GetLegendGraphic
   if (/\/MapServer/i.test(layer.wmsUrl)) {
     const arcGisItems = await fetchArcGisRestLegend(layer, useProxy);
     if (arcGisItems && arcGisItems.length > 0) {
@@ -332,6 +411,7 @@ async function resolveLayerLegend(
     }
   }
 
+  // 3) Standard WMS GetLegendGraphic candidates
   let smallFallback: LoadedImage | null = null;
   for (const url of candidates) {
     const img = await fetchImageUrl(url, useProxy);
@@ -342,6 +422,7 @@ async function resolveLayerLegend(
     if (!smallFallback) smallFallback = img;
   }
 
+  // 4) ArcGIS REST fallback for non-standard paths
   const arcGisItems = await fetchArcGisRestLegend(layer, useProxy);
   if (arcGisItems && arcGisItems.length > 0) {
     return { arcGisItems, fallbackUrl };
@@ -661,18 +742,30 @@ function drawSheetFrameAndCarimbo(
   const wrappedLayers = doc.splitTextToSize(layersLabel, legendW - 6);
   doc.text(wrappedLayers.slice(0, 2), margin + 3, footY + 16.5);
 
-  doc.text('Sistema de Referência: PT-TM06 / ETRS89 (EPSG:3763)', margin + 3, footY + 26);
+  doc.text('Sistema de Referência: PT-TM06 / ETRS89 (EPSG:3763)', margin + 3, footY + 23.5);
   doc.text(
     `Fonte: ${meta.fonteCartografica || 'DGT / SNIT / Município'}`,
     margin + 3,
-    footY + 30.5,
+    footY + 27.5,
   );
   if (metrics) {
     doc.text(
       `Centroide (ETRS89): M = ${formatNumberPT(metrics.centroid3763[0])} m | P = ${formatNumberPT(metrics.centroid3763[1])} m`,
       margin + 3,
-      footY + 35,
+      footY + 31.5,
     );
+  }
+  if (meta.extraAttributes && meta.extraAttributes.length > 0) {
+    const summary = meta.extraAttributes
+      .slice(0, 4)
+      .map((a) => `${a.key}: ${a.value}`)
+      .join(' | ');
+    const wrappedExtra = doc.splitTextToSize(summary, legendW - 6);
+    doc.setFontSize(5.8);
+    doc.setTextColor(71, 85, 105);
+    doc.text(wrappedExtra.slice(0, 2), margin + 3, footY + 35.5);
+    doc.setFontSize(6.5);
+    doc.setTextColor(51, 65, 85);
   }
 
   // Right Carimbo Técnico Box
@@ -694,9 +787,28 @@ function drawSheetFrameAndCarimbo(
     : `ESCALA 1:${meta.escala.toLocaleString('pt-PT')}  |  FOLHA ${pageNumber}/${totalPages}`;
   doc.text(rightBadge, carimboX + carimboW - 3, footY + 5.6, { align: 'right' });
 
+  // Optional custom Logo box on right side of Carimbo
+  const logoReserveW = meta.logoDataUrl ? 28 : 0;
+  if (meta.logoDataUrl) {
+    const lx = carimboX + carimboW - 26;
+    const ly = footY + 11;
+    const lw = 23;
+    const lh = 26;
+    doc.setDrawColor(226, 232, 240);
+    doc.setLineWidth(0.2);
+    doc.rect(lx, ly, lw, lh, 'S');
+    try {
+      const fmt = meta.logoDataUrl.includes('image/jpeg') ? 'JPEG' : 'PNG';
+      doc.addImage(meta.logoDataUrl, fmt, lx + 1, ly + 1, lw - 2, lh - 2, undefined, 'FAST');
+    } catch {
+      // ignore invalid logo image
+    }
+  }
+
   doc.setTextColor(15, 23, 42);
   doc.setFontSize(7);
-  const colMid = carimboX + carimboW * 0.55;
+  const innerCarimboW = carimboW - logoReserveW;
+  const colMid = carimboX + innerCarimboW * 0.55;
 
   const row1Y = footY + 13;
   doc.setFont('helvetica', 'bold');
@@ -969,7 +1081,7 @@ function renderSingleLayerLegendPage(
     doc.setTextColor(100, 116, 139);
     doc.text(`Camada: ${layer.title} (${layer.layerName})`, areaX, areaY + 14);
     if (legend.fallbackUrl) {
-      doc.text(`Endereço da legenda (WMS GetLegendGraphic):`, areaX, areaY + 22);
+      doc.text(`Endereço da legenda (LEGENDLINK / WMS GetLegendGraphic):`, areaX, areaY + 22);
       doc.setTextColor(37, 99, 235);
       const wrappedUrl = doc.splitTextToSize(legend.fallbackUrl, areaW);
       doc.text(wrappedUrl, areaX, areaY + 27);
@@ -1120,7 +1232,7 @@ export async function generatePlantaPdf(
     const fetched = await Promise.all(
       visibleLayers.map(async (layer) => ({
         uid: layer.uid,
-        legend: await resolveLayerLegend(layer, useProxy),
+        legend: await resolveLayerLegend(layer, useProxy, center3763),
       })),
     );
     fetched.forEach((f) => legendMap.set(f.uid, f.legend));

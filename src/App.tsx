@@ -69,11 +69,21 @@ type SidebarTab = 'parcela' | 'pdm' | 'planta';
 export default function App() {
   const mapRef = useRef<OLMap | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const logoInputRef = useRef<HTMLInputElement | null>(null);
 
   const [activeTab, setActiveTab] = useState<SidebarTab>('parcela');
   const [baseMap, setBaseMap] = useState<BaseMapId>('satellite');
   const [drawMode, setDrawMode] = useState<DrawMode>('none');
+  const [multiPolygonMode, setMultiPolygonMode] = useState(false);
   const [parcelFeatures, setParcelFeatures] = useState<Feature<Geometry>[]>([]);
+  const [extraAttributes, setExtraAttributes] = useState<{ key: string; value: string }[]>([]);
+  const [logoDataUrl, setLogoDataUrl] = useState<string | undefined>(() => {
+    try {
+      return localStorage.getItem('geoplanta_logo_v1') || undefined;
+    } catch {
+      return undefined;
+    }
+  });
 
   // Cursor coordinates
   const [cursorEtrs, setCursorEtrs] = useState<[number, number]>([0, 0]);
@@ -225,13 +235,60 @@ export default function App() {
         setImportError('O ficheiro não contém geometrias válidas.');
         return;
       }
-      setParcelFeatures(feats);
-      zoomToFeatures(feats);
+      const next = multiPolygonMode ? [...parcelFeatures, ...feats] : feats;
+      setParcelFeatures(next);
+      zoomToFeatures(next);
+
+      // Extract non-geometry attributes from imported KML/GeoJSON/Shapefile
+      const collected: { key: string; value: string }[] = [];
+      const seenKeys = new Set<string>();
+      const ignored = new Set(['geometry', 'styleurl', 'tessellate', 'extrude', 'visibility', 'altitudemode']);
+      for (const f of feats) {
+        const props = f.getProperties();
+        for (const [k, v] of Object.entries(props)) {
+          if (ignored.has(k.toLowerCase()) || seenKeys.has(k)) continue;
+          if (v === null || v === undefined) continue;
+          const strVal = String(v).trim();
+          if (!strVal || strVal.length > 120) continue;
+          seenKeys.add(k);
+          collected.push({ key: k, value: strVal });
+        }
+      }
+      setExtraAttributes(collected);
+
+      // Auto-fill empty Carimbo fields when matching attributes exist
+      setPlantaMeta((prev) => {
+        const nextMeta = { ...prev };
+        for (const { key, value } of collected) {
+          const lk = key.toLowerCase();
+          if (!nextMeta.freguesia && lk.includes('freg')) nextMeta.freguesia = value;
+          else if (!nextMeta.concelho && (lk.includes('concelho') || lk.includes('municip'))) nextMeta.concelho = value;
+          else if (!nextMeta.artigoMatricial && (lk.includes('artigo') || lk.includes('matriz') || lk.includes('nip'))) nextMeta.artigoMatricial = value;
+          else if (!nextMeta.descricaoPredial && (lk.includes('crp') || lk.includes('predial') || lk.includes('desc'))) nextMeta.descricaoPredial = value;
+          else if (!nextMeta.localizacao && (lk === 'name' || lk.includes('local') || lk.includes('morada') || lk.includes('designa'))) nextMeta.localizacao = value;
+        }
+        return nextMeta;
+      });
     } catch (err) {
       setImportError(
         err instanceof Error ? err.message : 'Erro ao importar o ficheiro.',
       );
     }
+  }
+
+  function handleLogoUpload(file: File) {
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        setLogoDataUrl(reader.result);
+        try {
+          localStorage.setItem('geoplanta_logo_v1', reader.result);
+        } catch {
+          // ignore storage quota
+        }
+      }
+    };
+    reader.readAsDataURL(file);
   }
 
   function handleManualCoordsImport() {
@@ -422,6 +479,8 @@ export default function App() {
           ...plantaMeta,
           camadasAtivasNomes: activeNames,
           activeLayers: visibleWms,
+          logoDataUrl,
+          extraAttributes,
         },
         mode,
       );
@@ -574,6 +633,7 @@ export default function App() {
                       onClick={() => {
                         setDrawMode('none');
                         setParcelFeatures([]);
+                        setExtraAttributes([]);
                       }}
                       disabled={parcelFeatures.length === 0}
                       className="flex items-center justify-center gap-1.5 rounded-lg bg-slate-800 px-3 py-2 text-xs font-medium text-rose-300 ring-1 ring-slate-700 transition hover:bg-rose-950/50 disabled:opacity-40"
@@ -582,6 +642,32 @@ export default function App() {
                       Limpar
                     </button>
                   </div>
+                  <label className="flex cursor-pointer items-center gap-2 pt-1 text-xs text-slate-300">
+                    <input
+                      type="checkbox"
+                      checked={multiPolygonMode}
+                      onChange={(e) => setMultiPolygonMode(e.target.checked)}
+                      className="accent-emerald-500"
+                    />
+                    Acumular múltiplos polígonos (não substituir o anterior)
+                  </label>
+                  {parcelFeatures.length > 0 && (
+                    <div className="space-y-1 rounded-lg bg-slate-950/60 p-2 text-[11px] ring-1 ring-slate-800">
+                      <div className="font-medium text-emerald-400">
+                        {parcelFeatures.length}{' '}
+                        {parcelFeatures.length === 1 ? 'polígono ativo' : 'polígonos ativos'}
+                      </div>
+                      {extraAttributes.length > 0 && (
+                        <div className="max-h-24 space-y-0.5 overflow-y-auto border-t border-slate-800 pt-1 text-[10px] text-slate-400">
+                          {extraAttributes.slice(0, 8).map((attr) => (
+                            <div key={attr.key} className="truncate">
+                              <strong className="text-slate-300">{attr.key}:</strong> {attr.value}
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </section>
 
                 <section className="space-y-2 border-t border-slate-800 pt-4">
@@ -1123,7 +1209,7 @@ export default function App() {
 
                 <div className="space-y-2">
                   <label className="block text-[11px] font-medium text-slate-400">
-                    Tipo de Peça Desenhada
+                    Título alternativo (se não detetado automaticamente)
                   </label>
                   <select
                     value={plantaMeta.titulo}
@@ -1143,6 +1229,60 @@ export default function App() {
                       PLANTA DE ENQUADRAMENTO
                     </option>
                   </select>
+                  <p className="text-[10px] text-slate-500">
+                    A Folha 1 é sempre &ldquo;PLANTA DE LOCALIZAÇÃO&rdquo; e cada camada
+                    PDM recebe o título automático (Ordenamento ou Condicionantes).
+                  </p>
+                </div>
+
+                {/* Custom Logo Upload */}
+                <div className="space-y-1.5 rounded-lg border border-slate-800 bg-slate-950/60 p-2.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-medium text-slate-300">
+                      Logotipo no Carimbo Técnico (opcional)
+                    </span>
+                    {logoDataUrl && (
+                      <button
+                        onClick={() => {
+                          setLogoDataUrl(undefined);
+                          try {
+                            localStorage.removeItem('geoplanta_logo_v1');
+                          } catch {
+                            // ignore
+                          }
+                        }}
+                        className="text-[10px] text-rose-400 hover:underline"
+                      >
+                        Remover
+                      </button>
+                    )}
+                  </div>
+                  <input
+                    ref={logoInputRef}
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp"
+                    className="hidden"
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      if (f) handleLogoUpload(f);
+                      e.target.value = '';
+                    }}
+                  />
+                  <div className="flex items-center gap-2">
+                    {logoDataUrl && (
+                      <img
+                        src={logoDataUrl}
+                        alt="Logotipo"
+                        className="h-9 w-9 rounded bg-white object-contain p-0.5 ring-1 ring-slate-700"
+                      />
+                    )}
+                    <button
+                      onClick={() => logoInputRef.current?.click()}
+                      className="flex-1 rounded-md bg-slate-800 px-2.5 py-1.5 text-[11px] font-medium text-slate-200 ring-1 ring-slate-700 hover:bg-slate-700"
+                    >
+                      {logoDataUrl ? 'Trocar Logotipo (PNG/JPG)' : 'Carregar Logotipo (PNG/JPG)'}
+                    </button>
+                  </div>
                 </div>
 
                 <div className="grid grid-cols-3 gap-2">
@@ -1399,6 +1539,7 @@ export default function App() {
             baseMap={baseMap}
             activeWmsLayers={activeWmsLayers}
             drawMode={drawMode}
+            multiPolygonMode={multiPolygonMode}
             parcelFeatures={parcelFeatures}
             onParcelChange={setParcelFeatures}
             onMapReady={(m) => {
