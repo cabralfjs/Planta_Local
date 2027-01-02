@@ -995,6 +995,54 @@ function drawMapDecorations(
   doc.text(`${barMeters} m`, sbX + barWidthMm, sbY + 4.5, { align: 'center' });
 }
 
+/**
+ * Slices a very tall vertical legend image into `sliceCount` horizontal bands
+ * so it can be placed side-by-side in wide columns and remain large and legible.
+ */
+async function sliceImageIntoColumns(
+  dataUrl: string,
+  width: number,
+  height: number,
+  sliceCount: number,
+): Promise<Array<{ dataUrl: string; width: number; height: number }>> {
+  const img = await new Promise<HTMLImageElement | null>((resolve) => {
+    const el = new Image();
+    el.onload = () => resolve(el);
+    el.onerror = () => resolve(null);
+    el.src = dataUrl;
+  });
+  if (!img) return [{ dataUrl, width, height }];
+
+  const slices: Array<{ dataUrl: string; width: number; height: number }> = [];
+  const bandHeight = height / sliceCount;
+  // Small vertical overlap (1.5% of a band) prevents cutting text lines in half
+  const overlap = Math.min(18, Math.round(bandHeight * 0.015));
+
+  for (let i = 0; i < sliceCount; i++) {
+    const sy = Math.max(0, Math.floor(i * bandHeight - (i > 0 ? overlap : 0)));
+    const ey = Math.min(height, Math.ceil((i + 1) * bandHeight + (i < sliceCount - 1 ? overlap : 0)));
+    const sh = Math.max(1, ey - sy);
+
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = sh;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) continue;
+
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, width, sh);
+    ctx.drawImage(img, 0, sy, width, sh, 0, 0, width, sh);
+
+    slices.push({
+      dataUrl: canvas.toDataURL('image/png'),
+      width,
+      height: sh,
+    });
+  }
+
+  return slices.length > 0 ? slices : [{ dataUrl, width, height }];
+}
+
 function renderSingleLayerLegendPage(
   doc: jsPDF,
   paper: PaperDimensionsMm,
@@ -1007,6 +1055,7 @@ function renderSingleLayerLegendPage(
   parentTitle: string,
   pageNumber: number,
   totalPages: number,
+  preSlicedColumns?: Array<{ dataUrl: string; width: number; height: number }>,
 ): void {
   const frameX = margin;
   const frameY = margin;
@@ -1097,6 +1146,29 @@ function renderSingleLayerLegendPage(
         const uLines = doc.splitTextToSize(`Fonte da legenda: ${legend.fallbackUrl}`, areaW);
         doc.text(uLines.slice(0, 2), areaX, r2Y + 25);
       }
+    } else if (preSlicedColumns && preSlicedColumns.length > 1) {
+      // Draw tall legend split cleanly into readable side-by-side columns across the page
+      const cols = preSlicedColumns.length;
+      const colGap = 5;
+      const colW = (areaW - colGap * (cols - 1)) / cols;
+
+      preSlicedColumns.forEach((slice, cIdx) => {
+        const cx = areaX + cIdx * (colW + colGap);
+        const scaleFactor = Math.min(colW / slice.width, areaH / slice.height);
+        const drawW = slice.width * scaleFactor;
+        const drawH = slice.height * scaleFactor;
+        const offsetX = cx + (colW - drawW) / 2;
+
+        doc.addImage(slice.dataUrl, 'PNG', offsetX, areaY, drawW, drawH);
+
+        // Subtle separator line between columns
+        if (cIdx < cols - 1) {
+          const sepX = cx + colW + colGap / 2;
+          doc.setDrawColor(203, 213, 225);
+          doc.setLineWidth(0.2);
+          doc.line(sepX, areaY, sepX, areaY + areaH);
+        }
+      });
     } else {
       const pxToMm = 25.4 / 96;
       let drawW = legend.image.width * pxToMm;
@@ -1104,7 +1176,8 @@ function renderSingleLayerLegendPage(
       const scaleFactor = Math.min(areaW / drawW, areaH / drawH, 2.0);
       drawW *= scaleFactor;
       drawH *= scaleFactor;
-      doc.addImage(legend.image.dataUrl, 'PNG', areaX, areaY, drawW, drawH);
+      const offsetX = areaX + (areaW - drawW) / 2;
+      doc.addImage(legend.image.dataUrl, 'PNG', offsetX, areaY, drawW, drawH);
     }
   } else if (legend.arcGisItems && legend.arcGisItems.length > 0) {
     // Flow ArcGIS REST legend items into 2 or 3 crisp columns across the full page
@@ -1365,6 +1438,31 @@ export async function generatePlantaPdf(
       );
     } else {
       const legend = legendMap.get(job.layer.uid) || {};
+      let slicedCols: Array<{ dataUrl: string; width: number; height: number }> | undefined;
+
+      // If legend image is very tall & narrow (typical Portuguese PDM LEGENDLINK strip),
+      // slice it automatically into 2–3 side-by-side columns so text is 2x–3x larger and readable.
+      if (
+        legend.image &&
+        (legend.image.width >= 48 || legend.image.height >= 48)
+      ) {
+        const aspect = legend.image.height / legend.image.width;
+        if (aspect > 1.45) {
+          const areaW = paper.width - margin * 2 - 12;
+          const areaH = paper.height - margin * 2 - footerHeight - 20;
+          const targetColAspect = areaH / (areaW / 2);
+          const idealCols = Math.ceil(aspect / Math.max(targetColAspect, 0.7));
+          const maxCols = meta.orientacao === 'landscape' ? 3 : 2;
+          const sliceCount = Math.min(maxCols, Math.max(2, idealCols));
+          slicedCols = await sliceImageIntoColumns(
+            legend.image.dataUrl,
+            legend.image.width,
+            legend.image.height,
+            sliceCount,
+          );
+        }
+      }
+
       renderSingleLayerLegendPage(
         doc,
         paper,
@@ -1377,6 +1475,7 @@ export async function generatePlantaPdf(
         job.parentTitle,
         pageNum,
         totalPages,
+        slicedCols,
       );
     }
   }
